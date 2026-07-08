@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { game, pts, N, CARS, altPts, altN } from '../game/state'
+import { game, pts, N, CARS, altPts, altN, RACE_LAPS, resetRace } from '../game/state'
+import { initAudio } from '../game/audio'
 
 const fmt = (ms) => {
   const m = Math.floor(ms / 60000)
@@ -48,15 +49,16 @@ function Countdown({ ready }) {
   useEffect(() => {
     if (!ready) return
     const seq = ['3', '2', '1', 'GO!']
-    const timers = seq.map((_, i) => setTimeout(() => {
+    const timers = []
+    seq.forEach((_, i) => timers.push(setTimeout(() => {
       setStep(i)
       if (i === 3) {
         game.started = true
         game.raceOn = true
         game.lapStart = performance.now()
-        setTimeout(() => setStep(4), 900)
+        timers.push(setTimeout(() => setStep(4), 900))
       }
-    }, 900 * (i + 1)))
+    }, 900 * (i + 1))))
     return () => timers.forEach(clearTimeout)
   }, [ready])
   const label = ['3', '2', '1', 'GO!'][step]
@@ -102,13 +104,25 @@ function Gauge() {
         gg.beginPath(); gg.arc(cx, cy, R, a0, a0 + (a1 - a0) * frac)
         gg.strokeStyle = grad; gg.stroke()
       }
-      gg.fillStyle = game.onTrack ? '#fff' : '#ff9c9c'
+      // flash red when hugging the limiter
+      const nearTop = frac > 0.93
+      const blink = nearTop && Math.floor(performance.now() / 220) % 2 === 0
+      gg.fillStyle = blink ? '#ff3b3b' : game.onTrack ? '#fff' : '#ff9c9c'
       gg.textAlign = 'center'
       gg.font = '800 40px Segoe UI, system-ui'
       gg.fillText(String(Math.round(kmh)), cx, cy - 6)
       gg.font = '600 12px Segoe UI, system-ui'
       gg.fillStyle = 'rgba(255,255,255,.65)'
       gg.fillText(`km/h — top ${top}`, cx, cy + 14)
+      // 7 gears from speed bands
+      const bands = [0.08, 0.17, 0.28, 0.41, 0.56, 0.74]
+      const gear = kmh < 2 ? 'N' : String(1 + bands.filter((b) => frac > b).length)
+      gg.font = '800 22px Segoe UI, system-ui'
+      gg.fillStyle = '#7cf9a8'
+      gg.fillText(gear, cx + R - 12, cy - 34)
+      gg.font = '600 9px Segoe UI, system-ui'
+      gg.fillStyle = 'rgba(255,255,255,.5)'
+      gg.fillText('GEAR', cx + R - 12, cy - 20)
       const step = top / 5
       for (let k = 0; k <= top; k += step) {
         const a = a0 + (a1 - a0) * (k / top)
@@ -134,10 +148,13 @@ function Minimap() {
       mnX = Math.min(mnX, p.x); mxX = Math.max(mxX, p.x)
       mnZ = Math.min(mnZ, p.z); mxZ = Math.max(mxZ, p.z)
     }
-    const mp = (p) => {
-      const pad = 14, w = 180 - pad * 2
-      return [pad + ((p.x - mnX) / (mxX - mnX)) * w, pad + ((p.z - mnZ) / (mxZ - mnZ)) * w]
-    }
+    // one uniform scale from the larger extent — no aspect distortion
+    const pad = 14, box = 180 - pad * 2
+    const spanX = mxX - mnX, spanZ = mxZ - mnZ
+    const s = box / Math.max(spanX, spanZ)
+    const ox = pad + (box - spanX * s) / 2
+    const oz = pad + (box - spanZ * s) / 2
+    const mp = (p) => [ox + (p.x - mnX) * s, oz + (p.z - mnZ) * s]
     let raf
     const draw = () => {
       mm.clearRect(0, 0, 180, 180)
@@ -157,6 +174,20 @@ function Minimap() {
       mm.strokeStyle = 'rgba(90,210,255,.85)'; mm.lineWidth = 2.5; mm.stroke()
       const [sx, sy] = mp(pts[0])
       mm.fillStyle = '#ffe95e'; mm.fillRect(sx - 3, sy - 3, 6, 6)
+      // AI traffic dots
+      mm.fillStyle = '#ffb14e'
+      for (const a of game.ai) {
+        const [ax, ay] = mp(a)
+        mm.fillRect(ax - 2, ay - 2, 4, 4)
+      }
+      // ghost dot at its current replay position
+      const gh = game.ghost
+      if (gh && gh.length > 10 && game.raceOn) {
+        const gi = Math.min(gh.length - 1, Math.floor((performance.now() - game.lapStart) / 100))
+        const [gx, gy] = mp({ x: gh[gi][0], z: gh[gi][1] })
+        mm.beginPath(); mm.arc(gx, gy, 3, 0, Math.PI * 2)
+        mm.fillStyle = 'rgba(160,220,255,.8)'; mm.fill()
+      }
       const [cx, cy] = mp(game.pos)
       mm.beginPath(); mm.arc(cx, cy, 4.5, 0, Math.PI * 2)
       mm.fillStyle = '#39e75f'; mm.fill()
@@ -173,31 +204,122 @@ function Minimap() {
 export default function HUD({ ready }) {
   const [, setTick] = useState(0)
   const [toast, setToast] = useState(null)
+  const [driftPop, setDriftPop] = useState(null)
+  const [sectorPop, setSectorPop] = useState(null)
   const [chosen, setChosen] = useState(false)
+  const [raceKey, setRaceKey] = useState(0)
   const lastToast = useRef(0)
+  const lastDrift = useRef(0)
+  const lastSector = useRef(0)
 
   useEffect(() => {
+    const timers = new Set()
+    const later = (fn, ms) => { const id = setTimeout(() => { timers.delete(id); fn() }, ms); timers.add(id) }
     const iv = setInterval(() => {
       setTick((t) => t + 1)
       if (game.toast && game.toast.id !== lastToast.current) {
         lastToast.current = game.toast.id
         setToast(game.toast)
-        setTimeout(() => setToast((cur) => (cur && cur.id === game.toast.id ? null : cur)), 2400)
+        const id = game.toast.id // capture — a newer toast must not be killed by this timer
+        later(() => setToast((cur) => (cur && cur.id === id ? null : cur)), 2400)
+      }
+      const dp = game.drift.popup
+      if (dp && dp.id !== lastDrift.current) {
+        lastDrift.current = dp.id
+        setDriftPop(dp)
+        later(() => setDriftPop((cur) => (cur && cur.id === dp.id ? null : cur)), 1800)
+      }
+      const sf = game.sectorFlash
+      if (sf && sf.id !== lastSector.current) {
+        lastSector.current = sf.id
+        setSectorPop(sf)
+        later(() => setSectorPop((cur) => (cur && cur.id === sf.id ? null : cur)), 2200)
       }
     }, 100)
-    return () => clearInterval(iv)
+    return () => { clearInterval(iv); for (const id of timers) clearTimeout(id) }
   }, [])
 
   const cur = game.raceOn ? performance.now() - game.lapStart : 0
+  const d = game.drift
 
   return (
     <>
       <motion.div className="card hud" initial={{ x: -40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={spring}>
-        <div className="lap">LAP {game.lap}</div>
+        <div className="lap">LAP {Math.min(game.lap, RACE_LAPS)}/{RACE_LAPS}</div>
         <div className="time"><b>TIME</b>{fmt(cur)}</div>
         <div className="time"><b>LAST</b>{game.lastLap ? fmt(game.lastLap) : '—'}</div>
         <div className="time"><b>BEST</b>{game.best ? fmt(game.best) : '—'}</div>
+        <div className="time"><b>DRIFT</b>{d.banked + Math.round(d.score)}</div>
       </motion.div>
+
+      {/* nitro charge */}
+      <div className="nitroWrap">
+        <div className="nitroLabel">N — NITRO</div>
+        <div className="nitroBar"><i style={{ width: `${Math.round(game.nitro * 100)}%` }} className={game.nitroOn ? 'on' : ''} /></div>
+      </div>
+
+      {/* live drift meter */}
+      <AnimatePresence>
+        {d.active && d.score > 30 && (
+          <motion.div className="driftLive" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
+            DRIFT {Math.round(d.score)}{d.combo > 1 ? ` ×${d.combo}` : ''}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* banked drift popup */}
+      <AnimatePresence>
+        {driftPop && (
+          <motion.div
+            key={driftPop.id}
+            className="driftPop"
+            initial={{ y: 20, opacity: 0, scale: 0.7 }}
+            animate={{ y: 0, opacity: 1, scale: 1.1 }}
+            exit={{ y: -30, opacity: 0 }}
+            transition={spring}
+          >
+            {driftPop.text}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* sector delta */}
+      <AnimatePresence>
+        {sectorPop && (
+          <motion.div
+            key={sectorPop.id}
+            className={`sectorPop ${sectorPop.delta <= 0 ? 'good' : 'bad'}`}
+            initial={{ y: -10, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            {sectorPop.delta <= 0 ? '▼' : '▲'} {(Math.abs(sectorPop.delta) / 1000).toFixed(2)}s
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* post-race summary */}
+      <AnimatePresence>
+        {game.raceOver && (
+          <motion.div className="summary" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <motion.div className="card summaryCard" initial={{ y: 50, scale: 0.9 }} animate={{ y: 0, scale: 1 }} transition={spring}>
+              <h2>RACE COMPLETE</h2>
+              {game.lapTimes.map((t, i) => (
+                <div className="time" key={i}><b>LAP {i + 1}</b>{fmt(t)}{t === Math.min(...game.lapTimes) ? ' ★' : ''}</div>
+              ))}
+              <div className="time total"><b>TOTAL</b>{fmt(game.totalTime)}</div>
+              <div className="time"><b>DRIFT</b>{d.banked} pts (best combo ×{Math.max(d.bestCombo, 1)})</div>
+              <motion.button
+                whileHover={{ scale: 1.06 }}
+                whileTap={{ scale: 0.95 }}
+                onClick={() => { resetRace(); setRaceKey((k) => k + 1) }}
+              >
+                RESTART
+              </motion.button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <motion.div className="card gaugeWrap" initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ ...spring, delay: 0.15 }}>
         <Gauge />
@@ -208,27 +330,29 @@ export default function HUD({ ready }) {
       </motion.div>
 
       <motion.div className="card help" initial={{ y: 30, opacity: 0 }} animate={{ y: 0, opacity: 0.8 }} transition={{ ...spring, delay: 0.35 }}>
-        W/↑ throttle · S/↓ brake · A/D steer · SPACE drift · R reset
+        W/↑ throttle · S/↓ brake · A/D steer · SPACE drift · N nitro · R reset · M {game.muted ? 'unmute 🔇' : 'mute 🔊'}
       </motion.div>
+
+      {game.wrongWay && <div className="wrongway">⚠ WRONG WAY</div>}
 
       <AnimatePresence>
         {ready && !chosen && (
           <CarSelect
             key="select"
-            onPick={(c) => { game.spec = c; setChosen(true) }}
+            onPick={(c) => { game.spec = c; setChosen(true); initAudio() }}
           />
         )}
       </AnimatePresence>
 
-      <Countdown ready={ready && chosen} />
+      <Countdown key={raceKey} ready={ready && chosen} />
 
       <AnimatePresence>
         {toast && (
           <motion.div
             className="toast"
-            initial={{ y: -16, opacity: 0, x: '-50%' }}
-            animate={{ y: 0, opacity: 1, x: '-50%' }}
-            exit={{ y: -16, opacity: 0, x: '-50%' }}
+            initial={{ y: -16, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: -16, opacity: 0 }}
             transition={spring}
           >
             {toast.text}

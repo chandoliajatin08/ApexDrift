@@ -3,18 +3,29 @@ import * as THREE from 'three'
 import { useFrame } from '@react-three/fiber'
 import { useTexture, useGLTF } from '@react-three/drei'
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js'
-import { pts, N, HW, tangentAt, normalAt, minDistToTrack, RIVER, JUNCTION, ALT_HW, TUN_HW, TUN_H, TUNNEL, altPts, altN, altTangentAt, altNormalAt, altSeg, minDistToAltSurface } from '../game/state'
+import { game, pushToast, pts, N, HW, tangentAt, normalAt, minDistToTrack, RIVER, JUNCTION, ALT_HW, TUN_HW, TUN_H, TUNNEL, altPts, altN, altTangentAt, altNormalAt, altSeg, minDistToAltSurface } from '../game/state'
+
+/* scratch objects — no per-frame allocation */
+const _m4 = new THREE.Matrix4()
+const _q = new THREE.Quaternion()
+const _e = new THREE.Euler()
+const _v = new THREE.Vector3()
+const _s = new THREE.Vector3(1, 1, 1)
 
 /* flat ribbon that follows the track loop */
 function ribbonGeometry(inner, outer, y, colorFn, vScale = 0.35) {
+  // ring N duplicates ring 0 with v = N * vScale so the closing quad's V
+  // interpolates forward instead of jumping back to 0 (visible UV seam)
   const pos = [], idx = [], col = [], uv = []
-  for (let i = 0; i < N; i++) {
-    const n = normalAt(i), p = pts[i]
+  for (let i = 0; i <= N; i++) {
+    const j = i % N
+    const n = normalAt(j), p = pts[j]
     pos.push(p.x + n.x * outer, y, p.z + n.z * outer)
     pos.push(p.x + n.x * inner, y, p.z + n.z * inner)
     uv.push(0, i * vScale, 1, i * vScale)
-    if (colorFn) { const c = colorFn(i); col.push(c.r, c.g, c.b, c.r, c.g, c.b) }
-    const a = i * 2, b = i * 2 + 1, c2 = ((i + 1) % N) * 2, d = ((i + 1) % N) * 2 + 1
+    if (colorFn) { const c = colorFn(j); col.push(c.r, c.g, c.b, c.r, c.g, c.b) }
+    if (i === N) continue
+    const a = i * 2, b = a + 1, c2 = a + 2, d = a + 3
     idx.push(a, b, c2, b, d, c2)
   }
   const g = new THREE.BufferGeometry()
@@ -30,13 +41,15 @@ function ribbonGeometry(inner, outer, y, colorFn, vScale = 0.35) {
    skipQuad(i) leaves openings (e.g. ramp junctions) */
 function wallGeometry(off, y0, y1, skipQuad) {
   const pos = [], idx = [], uv = []
-  for (let i = 0; i < N; i++) {
-    const n = normalAt(i), p = pts[i]
+  for (let i = 0; i <= N; i++) { // ring N duplicates ring 0 so U wraps cleanly
+    const j = i % N
+    const n = normalAt(j), p = pts[j]
     const x = p.x + n.x * off, z = p.z + n.z * off
     pos.push(x, y1, z, x, y0, z)
     uv.push(i * 0.5, 1, i * 0.5, 0)
+    if (i === N) continue
     if (skipQuad && skipQuad(i)) continue
-    const a = i * 2, b = i * 2 + 1, c2 = ((i + 1) % N) * 2, d = ((i + 1) % N) * 2 + 1
+    const a = i * 2, b = a + 1, c2 = a + 2, d = a + 3
     idx.push(a, b, c2, b, d, c2)
   }
   const g = new THREE.BufferGeometry()
@@ -106,6 +119,7 @@ function PineForest() {
     <instancedMesh
       key={mi}
       args={[m.geometry, m.material, transforms.length]}
+      castShadow
       ref={(el) => {
         if (!el) return
         const outer = new THREE.Matrix4()
@@ -170,7 +184,13 @@ function facadeTexture(kind, seedIn) {
 
 /* homes, shops and towers lining the circuit — instanced per type */
 function Buildings() {
-  const { types, roofs } = useMemo(() => {
+  const winMats = useRef([])
+  useFrame(() => {
+    // windows switch on at dusk
+    const want = 0.25 + game.night * 1.2
+    for (const m of winMats.current) if (m) m.emissiveIntensity = want
+  })
+  const { types, roofs, clutter } = useMemo(() => {
     let seed = 501
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
     const palette = [0xfff2dd, 0xf0d9b8, 0xd8e2ea, 0xead7cf, 0xe2e8d8, 0xf3e3c0]
@@ -195,16 +215,32 @@ function Buildings() {
         const b = {
           x, z,
           ry: -Math.atan2(t.x, t.z) + (side > 0 ? 0 : Math.PI),
-          w: kind === 'shop' ? 12 + rnd() * 5 : kind === 'tower' ? 11 + rnd() * 4 : 8 + rnd() * 4,
-          h: kind === 'shop' ? 7 + rnd() * 2 : kind === 'tower' ? 17 + rnd() * 14 : 6 + rnd() * 3,
-          d: 8 + rnd() * 4,
+          w: kind === 'shop' ? 12 + rnd() * 5 : kind === 'tower' ? 12 + rnd() * 8 : 8 + rnd() * 4,
+          h: kind === 'shop' ? 7 + rnd() * 3 : kind === 'tower' ? 24 + rnd() * 56 : 6 + rnd() * 3, // towers 24-80 m
+          d: kind === 'tower' ? 12 + rnd() * 8 : 8 + rnd() * 4,
           c: palette[Math.floor(rnd() * palette.length)],
         }
         types[kind].list.push(b)
         if (kind !== 'tower') roofs.push(b) // tin pyramid roofs on low buildings
       }
     }
-    return { types, roofs }
+    // rooftop clutter on towers: water tanks, AC boxes, antennas
+    const clutter = { tanks: [], acs: [], ants: [] }
+    for (const t of types.tower.list) {
+      const items = 1 + Math.floor(rnd() * 3)
+      for (let k = 0; k < items; k++) {
+        const lx = (rnd() - 0.5) * (t.w - 4)
+        const lz = (rnd() - 0.5) * (t.d - 4)
+        const wx = t.x + Math.cos(t.ry) * lx + Math.sin(t.ry) * lz
+        const wz = t.z - Math.sin(t.ry) * lx + Math.cos(t.ry) * lz
+        const r = rnd()
+        const it = { x: wx, z: wz, y: t.h, ry: t.ry, s: 0.8 + rnd() * 0.6 }
+        if (r < 0.4) clutter.tanks.push(it)
+        else if (r < 0.75) clutter.acs.push(it)
+        else clutter.ants.push(it)
+      }
+    }
+    return { types, roofs, clutter }
   }, [])
 
   const bake = (list, yOf, sOf) => (el) => {
@@ -242,12 +278,37 @@ function Buildings() {
         >
           <boxGeometry args={[1, 1, 1]} />
           <meshStandardMaterial
+            ref={(m) => { winMats.current[k] = m }}
             map={ty.tex.map}
             emissiveMap={ty.tex.emissiveMap}
             emissive={0xffffff}
             emissiveIntensity={0.55}
             roughness={0.85}
           />
+        </instancedMesh>
+      ))}
+      {/* rooftop clutter */}
+      {[
+        { list: clutter.tanks, geo: <cylinderGeometry args={[1.2, 1.2, 2.2, 10]} />, y: 1.1, col: 0x39424c },
+        { list: clutter.acs, geo: <boxGeometry args={[1.8, 1.0, 1.4]} />, y: 0.5, col: 0xb9bec4 },
+        { list: clutter.ants, geo: <cylinderGeometry args={[0.06, 0.1, 6, 5]} />, y: 3, col: 0x6a7076 },
+      ].map((c, k) => (
+        <instancedMesh
+          key={'cl' + k}
+          args={[undefined, undefined, c.list.length]}
+          ref={(el) => {
+            if (!el) return
+            for (let i = 0; i < c.list.length; i++) {
+              const t = c.list[i]
+              _q.setFromEuler(_e.set(0, t.ry, 0))
+              _m4.compose(_v.set(t.x, t.y + c.y * t.s, t.z), _q, _s.set(t.s, t.s, t.s))
+              el.setMatrixAt(i, _m4)
+            }
+            el.instanceMatrix.needsUpdate = true
+          }}
+        >
+          {c.geo}
+          <meshStandardMaterial color={c.col} roughness={0.85} metalness={0.25} />
         </instancedMesh>
       ))}
       {/* tin roofs */}
@@ -316,12 +377,14 @@ function WaterSurface() {
         float h1 = wave(p, vec2(0.02, 0.98), 0.55, 1.4);
         float h2 = wave(p, vec2(0.71, 0.71), 0.23, 0.9);
         float h3 = wave(p, vec2(-0.6, 0.8), 1.15, 2.2);
-        vec3 n = normalize(vec3(h1 * 0.06 + h3 * 0.03, 1.0, h2 * 0.06 + h3 * 0.02));
+        // scrolling fine detail — the perturbation field itself drifts downstream
+        float h4 = wave(p + vec2(uTime * 1.1, uTime * 0.45), vec2(0.85, 0.53), 2.4, 0.7);
+        vec3 n = normalize(vec3(h1 * 0.06 + h3 * 0.03 + h4 * 0.035, 1.0, h2 * 0.06 + h3 * 0.02 + h4 * 0.028));
         vec3 view = normalize(cameraPosition - vWorld);
         float facing = abs(dot(view, n));
-        float fresnel = pow(1.0 - facing, 3.0);
+        float fresnel = pow(1.0 - facing, 2.5);
         float depthMix = smoothstep(-8.0, 60.0, abs(vWorld.z + 300.0)) * 0.4;
-        vec3 col = mix(mix(uDeep, uShallow, depthMix), uSky, fresnel * 0.85);
+        vec3 col = mix(mix(uDeep, uShallow, depthMix), uSky, min(fresnel * 0.95, 1.0));
         // sun glints
         vec3 refl = reflect(-view, n);
         float spec = pow(max(dot(refl, uSunDir), 0.0), 220.0);
@@ -341,7 +404,7 @@ function WaterSurface() {
 
 /* river bridge — Saraighat-style truss where the main straight crosses */
 function RiverAndBridge() {
-  const { deckL, deckR, railL, railR, posts, chord } = useMemo(() => {
+  const { deckL, deckR, railL, railR, posts, chord, ends } = useMemo(() => {
     // find the contiguous run of samples on the bridge
     const onBridge = (i) => pts[i].x > RIVER.xMin - 20 && pts[i].x < RIVER.xMax + 20 && pts[i].z < RIVER.zMax
     let i0 = -1, i1 = -1
@@ -379,58 +442,75 @@ function RiverAndBridge() {
     const chordLen = Math.hypot(last.x - first.x, last.z - first.z)
     const chordMid = { x: (first.x + last.x) / 2, z: (first.z + last.z) / 2 }
     const chordRy = -Math.atan2(last.x - first.x, last.z - first.z) + Math.PI / 2
+    // deck ends on the banks — abutment + embankment so the bridge doesn't float
+    const mkEnd = (i, otherI) => {
+      const t = tangentAt(i), p = pts[i]
+      const lz = { x: -t.x, z: t.z } // world direction of local +z after rotation-y
+      const toRiver = { x: pts[otherI].x - p.x, z: pts[otherI].z - p.z }
+      const zSign = Math.sign(lz.x * toRiver.x + lz.z * toRiver.z) || 1
+      return { x: p.x, z: p.z, ry: -Math.atan2(t.x, t.z), zSign }
+    }
     return {
       deckL: strip(HW + 2.0, -1.6, 1.4), deckR: strip(-(HW + 2.0), -1.6, 1.4),
       railL: strip(HW + 1.95, 2.1, 2.4), railR: strip(-(HW + 1.95), 2.1, 2.4),
       posts, chord: { len: chordLen, mid: chordMid, ry: chordRy },
+      ends: [mkEnd(i0, i1), mkEnd(i1, i0)],
     }
   }, [])
 
-  const steel = <meshStandardMaterial color={0x86929e} metalness={0.8} roughness={0.35} side={THREE.DoubleSide} />
+  // one material instance per look — the JSX-element-as-child pattern created one per mesh
+  const steel = useMemo(() => new THREE.MeshStandardMaterial({
+    color: 0x86929e, metalness: 0.8, roughness: 0.35, side: THREE.DoubleSide,
+  }), [])
+  const concrete = useMemo(() => new THREE.MeshStandardMaterial({ color: 0x9a958c, roughness: 0.9 }), [])
   return (
     <group>
       {/* side girders + mid rails */}
-      <mesh geometry={deckL} castShadow>{steel}</mesh>
-      <mesh geometry={deckR} castShadow>{steel}</mesh>
-      <mesh geometry={railL}>{steel}</mesh>
-      <mesh geometry={railR}>{steel}</mesh>
+      <mesh geometry={deckL} material={steel} castShadow />
+      <mesh geometry={deckR} material={steel} castShadow />
+      <mesh geometry={railL} material={steel} />
+      <mesh geometry={railR} material={steel} />
       {/* truss portals over the deck */}
       {posts.map((p, i) => (
         <group key={i} position={[p.x, 0, p.z]} rotation-y={p.ry}>
-          <mesh position={[-(HW + 2.0), 4.0, 0]} castShadow>
+          <mesh position={[-(HW + 2.0), 4.0, 0]} material={steel} castShadow>
             <boxGeometry args={[0.4, 8.0, 0.4]} />
-            {steel}
           </mesh>
-          <mesh position={[HW + 2.0, 4.0, 0]} castShadow>
+          <mesh position={[HW + 2.0, 4.0, 0]} material={steel} castShadow>
             <boxGeometry args={[0.4, 8.0, 0.4]} />
-            {steel}
           </mesh>
-          <mesh position={[0, 8.0, 0]} castShadow>
+          <mesh position={[0, 8.0, 0]} material={steel} castShadow>
             <boxGeometry args={[(HW + 2.2) * 2, 0.4, 0.4]} />
-            {steel}
           </mesh>
           {/* diagonal braces on the crossbeam corners */}
-          <mesh position={[-(HW + 0.6), 7.2, 0]} rotation-z={0.7}>
+          <mesh position={[-(HW + 0.6), 7.2, 0]} rotation-z={0.7} material={steel}>
             <boxGeometry args={[0.25, 2.6, 0.25]} />
-            {steel}
           </mesh>
-          <mesh position={[HW + 0.6, 7.2, 0]} rotation-z={-0.7}>
+          <mesh position={[HW + 0.6, 7.2, 0]} rotation-z={-0.7} material={steel}>
             <boxGeometry args={[0.25, 2.6, 0.25]} />
-            {steel}
           </mesh>
         </group>
       ))}
       {/* top chords running the full span */}
       <group position={[chord.mid.x, 0, chord.mid.z]} rotation-y={chord.ry}>
-        <mesh position={[0, 8.0, -(HW + 2.0)]} castShadow>
+        <mesh position={[0, 8.0, -(HW + 2.0)]} material={steel} castShadow>
           <boxGeometry args={[chord.len, 0.35, 0.35]} />
-          {steel}
         </mesh>
-        <mesh position={[0, 8.0, HW + 2.0]} castShadow>
+        <mesh position={[0, 8.0, HW + 2.0]} material={steel} castShadow>
           <boxGeometry args={[chord.len, 0.35, 0.35]} />
-          {steel}
         </mesh>
       </group>
+      {/* bank abutments + sloped embankments under the deck ends */}
+      {ends.map((e2, i) => (
+        <group key={'end' + i} position={[e2.x, 0, e2.z]} rotation-y={e2.ry}>
+          <mesh position={[0, -0.3, e2.zSign * 1.5]} material={concrete}>
+            <boxGeometry args={[(HW + 3) * 2, 3.6, 5]} />
+          </mesh>
+          <mesh position={[0, -1.6, e2.zSign * 9]} rotation-x={-e2.zSign * 0.42} material={concrete}>
+            <boxGeometry args={[(HW + 5) * 2, 1.6, 14]} />
+          </mesh>
+        </group>
+      ))}
     </group>
   )
 }
@@ -470,23 +550,38 @@ function TrainBridge() {
   const DECK = 5.5
   const Z = -430 // just south of the race straight
 
+  // train occupies group-local x ∈ [−97, +15]; the deck spans x ∈ [−420, +420]
+  // so the whole travel range is decked. Run end-to-end, pause hidden off-deck.
+  const SPEED = 26
+  const RUN_START = -420 - 15   // front just hidden past the west end
+  const RUN_SPAN = (420 + 97) - RUN_START // tail clear of the east end
+  const PAUSE = 7
+  const CYCLE = RUN_SPAN / SPEED + PAUSE
+
   useFrame(({ clock }) => {
-    const t = clock.elapsedTime
-    if (trainRef.current) {
-      trainRef.current.position.x = ((t * 26) % 1100) - 550
-      const spin = (t * 26) / 0.45
-      for (const w of wheelRefs.current) if (w) w.rotation.z = -spin
-    }
+    const tr = trainRef.current
+    if (!tr) return
+    const run = (clock.elapsedTime % CYCLE) * SPEED
+    if (run >= RUN_SPAN) { tr.visible = false; return }
+    tr.visible = true
+    tr.position.x = RUN_START + run
+    const spin = run / 0.45
+    for (const w of wheelRefs.current) if (w) w.rotation.z = -spin
   })
 
   const coachTex = useMemo(() => coachTexture('#1c4f9c', '#f5d34d'), [])
   const engineTex = useMemo(() => coachTexture('#8a1f1f', '#e8e4da'), [])
 
-  const steel = <meshStandardMaterial color={0x7d8a96} metalness={0.8} roughness={0.4} />
+  const steel = useMemo(() => new THREE.MeshStandardMaterial({ color: 0x7d8a96, metalness: 0.8, roughness: 0.4 }), [])
+  const concrete = useMemo(() => new THREE.MeshStandardMaterial({ color: 0x9a958c, roughness: 0.9 }), [])
+  // piers reach the riverbed where they stand in water, grade level over land
   const piers = []
-  for (let x = -280; x <= 280; x += 56) piers.push(x)
+  for (let x = -392; x <= 392; x += 56) {
+    const overWater = x > RIVER.xMin && x < RIVER.xMax
+    piers.push({ x, bottom: overWater ? RIVER.bed : 0 })
+  }
   const frames = []
-  for (let x = -285; x <= 285; x += 30) frames.push(x)
+  for (let x = -405; x <= 405; x += 30) frames.push(x)
   const coaches = [0, 1, 2, 3, 4, 5]
   const bogieX = [-5.4, 5.4] // per coach, two bogies
   let wk = 0
@@ -494,20 +589,19 @@ function TrainBridge() {
   return (
     <group position={[0, 0, Z]}>
       {/* deck */}
-      <mesh position={[0, DECK, 0]} castShadow>
-        <boxGeometry args={[620, 0.8, 5]} />
-        {steel}
+      <mesh position={[0, DECK, 0]} material={steel} castShadow>
+        <boxGeometry args={[840, 0.8, 5]} />
       </mesh>
       {/* twin running rails on sleepers */}
-      <mesh position={[0, DECK + 0.46, -0.8]}><boxGeometry args={[620, 0.12, 0.12]} /><meshStandardMaterial color={0xb9bec4} metalness={0.95} roughness={0.25} /></mesh>
-      <mesh position={[0, DECK + 0.46, 0.8]}><boxGeometry args={[620, 0.12, 0.12]} /><meshStandardMaterial color={0xb9bec4} metalness={0.95} roughness={0.25} /></mesh>
+      <mesh position={[0, DECK + 0.46, -0.8]}><boxGeometry args={[840, 0.12, 0.12]} /><meshStandardMaterial color={0xb9bec4} metalness={0.95} roughness={0.25} /></mesh>
+      <mesh position={[0, DECK + 0.46, 0.8]}><boxGeometry args={[840, 0.12, 0.12]} /><meshStandardMaterial color={0xb9bec4} metalness={0.95} roughness={0.25} /></mesh>
       <instancedMesh
-        args={[undefined, undefined, 124]}
+        args={[undefined, undefined, 168]}
         ref={(el) => {
           if (!el) return
           const m4 = new THREE.Matrix4(), q = new THREE.Quaternion()
-          for (let i = 0; i < 124; i++) {
-            m4.compose(new THREE.Vector3(-307.5 + i * 5, DECK + 0.42, 0), q, new THREE.Vector3(1, 1, 1))
+          for (let i = 0; i < 168; i++) {
+            m4.compose(new THREE.Vector3(-417.5 + i * 5, DECK + 0.42, 0), q, new THREE.Vector3(1, 1, 1))
             el.setMatrixAt(i, m4)
           }
           el.instanceMatrix.needsUpdate = true
@@ -517,18 +611,28 @@ function TrainBridge() {
         <meshStandardMaterial color={0x4c4438} roughness={1} />
       </instancedMesh>
       {/* piers */}
-      {piers.map((x, i) => (
-        <mesh key={i} position={[x, DECK / 2 - 0.8, 0]}>
-          <cylinderGeometry args={[1.3, 1.6, DECK + 1.6, 10]} />
-          <meshStandardMaterial color={0x9a958c} roughness={0.9} />
+      {piers.map((p, i) => (
+        <mesh key={i} position={[p.x, (DECK + p.bottom) / 2 - 0.2, 0]} material={concrete}>
+          <cylinderGeometry args={[1.3, 1.6, DECK - p.bottom + 0.4, 10]} />
         </mesh>
+      ))}
+      {/* bank abutments under the deck ends */}
+      {[-415, 415].map((x, i) => (
+        <group key={'ab' + i} position={[x, 0, 0]}>
+          <mesh position={[0, DECK / 2 - 0.4, 0]} material={concrete}>
+            <boxGeometry args={[10, DECK + 0.8, 7]} />
+          </mesh>
+          <mesh position={[i === 0 ? -9 : 9, DECK / 2 - 1.6, 0]} rotation-z={(i === 0 ? -1 : 1) * 0.5} material={concrete}>
+            <boxGeometry args={[14, 1.6, 9]} />
+          </mesh>
+        </group>
       ))}
       {/* truss portals */}
       {frames.map((x, i) => (
         <group key={i} position={[x, 0, 0]}>
-          <mesh position={[0, DECK + 3.2, -2.6]}><boxGeometry args={[0.35, 6.4, 0.35]} />{steel}</mesh>
-          <mesh position={[0, DECK + 3.2, 2.6]}><boxGeometry args={[0.35, 6.4, 0.35]} />{steel}</mesh>
-          <mesh position={[0, DECK + 6.4, 0]}><boxGeometry args={[0.35, 0.35, 5.6]} />{steel}</mesh>
+          <mesh position={[0, DECK + 3.2, -2.6]} material={steel}><boxGeometry args={[0.35, 6.4, 0.35]} /></mesh>
+          <mesh position={[0, DECK + 3.2, 2.6]} material={steel}><boxGeometry args={[0.35, 6.4, 0.35]} /></mesh>
+          <mesh position={[0, DECK + 6.4, 0]} material={steel}><boxGeometry args={[0.35, 0.35, 5.6]} /></mesh>
         </group>
       ))}
       {/* the train — WDM diesel loco + ICF coaches */}
@@ -604,14 +708,16 @@ function TrainBridge() {
 /* a boat cruising the river south of the bridges */
 function Boat() {
   const ref = useRef()
-  useFrame(({ clock }) => {
+  useFrame(({ clock }, delta) => {
     const t = clock.elapsedTime
     const s = Math.sin(t * 0.045)
     const b = ref.current
     if (!b) return
     b.position.z = -1200 + s * 640 // ping-pong between the bridge and the horizon
     b.position.y = Math.sin(t * 1.3) * 0.1
-    b.rotation.y = Math.cos(t * 0.045) > 0 ? 0 : Math.PI
+    // swing the bow around over ~2 s instead of snapping at the turn
+    const targetY = Math.cos(t * 0.045) > 0 ? 0 : Math.PI
+    b.rotation.y = THREE.MathUtils.damp(b.rotation.y, targetY, 2.2, delta)
     b.rotation.z = Math.sin(t * 0.9) * 0.02
   })
   return (
@@ -638,14 +744,16 @@ function Boat() {
 
 /* ---------- drivable alt route: flyover ramp → tunnel → underwater glass tube ---------- */
 
-/* quad strip along the alt spline between two (lateral offset, height offset) rails */
+/* quad strip along the alt spline between two (lateral offset, height offset) rails;
+   y offsets may be functions (p, i) => offset for per-sample heights */
 function altStrip(off0, y0, off1, y1, i0, i1, vScale = 0.25) {
   const pos = [], idx = [], uv = []
+  const yv = (y, p, i) => (typeof y === 'function' ? y(p, i) : y)
   let k = 0
   for (let i = i0; i <= i1; i++) {
     const n = altNormalAt(i), p = altPts[i]
-    pos.push(p.x + n.x * off0, p.y + y0, p.z + n.z * off0)
-    pos.push(p.x + n.x * off1, p.y + y1, p.z + n.z * off1)
+    pos.push(p.x + n.x * off0, p.y + yv(y0, p, i), p.z + n.z * off0)
+    pos.push(p.x + n.x * off1, p.y + yv(y1, p, i), p.z + n.z * off1)
     uv.push(0, i * vScale, 1, i * vScale)
     if (i < i1) {
       const a = k * 2, b = a + 1, c = a + 2, d = a + 3
@@ -675,6 +783,14 @@ function segRuns() {
 }
 
 function AltRoute({ aDiff, aNor, aRough }) {
+  const lightMatRef = useRef()
+  useFrame(({ clock }) => {
+    const m = lightMatRef.current
+    if (!m) return
+    const t = clock.elapsedTime
+    // very subtle mains flicker on the tunnel strips
+    m.emissiveIntensity = 2.2 + Math.sin(t * 13.7) * 0.06 + Math.sin(t * 47.3) * 0.045
+  })
   const built = useMemo(() => {
     const runs = segRuns()
     const merge = (list) => (list.length ? BufferGeometryUtils.mergeGeometries(list) : null)
@@ -693,6 +809,24 @@ function AltRoute({ aDiff, aNor, aRough }) {
       for (const s of [1, -1]) {
         parap.push(altStrip(s * (ALT_HW + 0.55), 0, s * (ALT_HW + 0.55), 1.05, i0, i1))
         parap.push(altStrip(s * (ALT_HW + 0.25), 1.05, s * (ALT_HW + 0.85), 1.05, i0, i1))
+      }
+    }
+
+    // retaining walls where the road runs in an open cutting below grade —
+    // rise from the road edge to just above ground so the trench reads as built
+    {
+      const cut = (i) => altSeg[i] === 'ground' && altPts[i].y < -0.3
+      let s0 = -1
+      for (let i = 0; i <= altN + 1; i++) {
+        if (i <= altN && cut(i)) { if (s0 < 0) s0 = i; continue }
+        if (s0 >= 0 && i - 1 - s0 >= 2) {
+          const topOf = (p) => Math.max(0.4, 0.4 - p.y)
+          for (const s of [1, -1]) {
+            parap.push(altStrip(s * (ALT_HW + 0.55), -0.4, s * (ALT_HW + 0.55), topOf, s0, i - 1))
+            parap.push(altStrip(s * (ALT_HW + 0.25), topOf, s * (ALT_HW + 1.6), topOf, s0, i - 1))
+          }
+        }
+        s0 = -1
       }
     }
 
@@ -752,8 +886,8 @@ function AltRoute({ aDiff, aNor, aRough }) {
 
   return (
     <group>
-      {/* road + white edge lines */}
-      <mesh geometry={built.road} receiveShadow>
+      {/* road + white edge lines — deck casts the overpass shadow onto the circuit */}
+      <mesh geometry={built.road} receiveShadow castShadow>
         <meshStandardMaterial map={aDiff} normalMap={aNor} roughnessMap={aRough} side={THREE.DoubleSide} emissive={0x2a2c30} emissiveIntensity={0.35} />
       </mesh>
       <mesh geometry={built.edgeL}><meshStandardMaterial color={0xe8e8e8} side={THREE.DoubleSide} /></mesh>
@@ -813,7 +947,7 @@ function AltRoute({ aDiff, aNor, aRough }) {
         }}
       >
         <boxGeometry args={[2.6, 0.14, 0.55]} />
-        <meshStandardMaterial color={0xffffff} emissive={0xfff6dd} emissiveIntensity={2.2} />
+        <meshStandardMaterial ref={lightMatRef} color={0xffffff} emissive={0xfff6dd} emissiveIntensity={2.2} />
       </instancedMesh>
 
       {/* ribs framing the glass panels */}
@@ -953,17 +1087,335 @@ function ConiferForest() {
   )
 }
 
+/* streetlights every ~35 m — instanced poles/heads; only the 4 nearest carry real
+   PointLights, and only after dusk (every live light taxes every lit fragment) */
+const LIVE_LIGHTS = 4
+function Streetlights() {
+  const lampMat = useRef()
+  const lightRefs = useRef([])
+  const pick = useMemo(() => ({ d: new Float64Array(LIVE_LIGHTS), i: new Int32Array(LIVE_LIGHTS) }), [])
+  const { poleGeo, lamps } = useMemo(() => {
+    const shaft = new THREE.CylinderGeometry(0.09, 0.14, 6.6, 8)
+    shaft.translate(0, 3.3, 0)
+    const arm = new THREE.BoxGeometry(0.12, 0.12, 1.9)
+    arm.translate(0, 6.5, 0.85)
+    const poleGeo = BufferGeometryUtils.mergeGeometries([shaft, arm])
+    const lamps = []
+    for (let i = 0; i < N; i += 11) { // spline step ≈ 3.1 m → one pole every ~35 m
+      const side = (i / 11) % 2 === 0 ? 1 : -1
+      const n = normalAt(i), p = pts[i]
+      const x = p.x + n.x * (HW + 3.4) * side
+      const z = p.z + n.z * (HW + 3.4) * side
+      if (x > RIVER.xMin - 6 && x < RIVER.xMax + 6 && z < RIVER.zMax) continue // bridge has trusses
+      if (minDistToAltSurface(x, z) < TUN_HW + 4) continue
+      const ry = Math.atan2(-n.x * side, -n.z * side) // arm reaches over the road
+      lamps.push({ x, z, ry, hx: x + Math.sin(ry) * 1.7, hz: z + Math.cos(ry) * 1.7 })
+    }
+    return { poleGeo, lamps }
+  }, [])
+  useFrame(() => {
+    if (lampMat.current) lampMat.current.emissiveIntensity = 0.3 + game.night * 2.8
+    const dark = game.night > 0.03
+    if (!dark) {
+      // daytime: drop the lights from the render's light list entirely
+      for (const L of lightRefs.current) if (L && L.visible) L.visible = false
+      return
+    }
+    const px = game.pos.x, pz = game.pos.z
+    pick.d.fill(Infinity)
+    pick.i.fill(-1)
+    for (let i = 0; i < lamps.length; i++) {
+      const dx = lamps[i].hx - px, dz = lamps[i].hz - pz
+      const d = dx * dx + dz * dz
+      if (d >= pick.d[LIVE_LIGHTS - 1]) continue
+      let k = LIVE_LIGHTS - 1
+      while (k > 0 && pick.d[k - 1] > d) { pick.d[k] = pick.d[k - 1]; pick.i[k] = pick.i[k - 1]; k-- }
+      pick.d[k] = d; pick.i[k] = i
+    }
+    for (let k = 0; k < LIVE_LIGHTS; k++) {
+      const L = lightRefs.current[k]
+      if (!L) continue
+      const lamp = lamps[pick.i[k]]
+      L.visible = !!lamp
+      if (!lamp) continue
+      L.position.set(lamp.hx, 6.2, lamp.hz)
+      L.intensity = game.night * 14
+    }
+  })
+  return (
+    <group>
+      <instancedMesh
+        args={[poleGeo, undefined, lamps.length]}
+        ref={(el) => {
+          if (!el) return
+          for (let i = 0; i < lamps.length; i++) {
+            const L = lamps[i]
+            _q.setFromEuler(_e.set(0, L.ry, 0))
+            _m4.compose(_v.set(L.x, 0, L.z), _q, _s.set(1, 1, 1))
+            el.setMatrixAt(i, _m4)
+          }
+          el.instanceMatrix.needsUpdate = true
+        }}
+      >
+        <meshStandardMaterial color={0x2c3138} metalness={0.7} roughness={0.4} />
+      </instancedMesh>
+      <instancedMesh
+        args={[undefined, undefined, lamps.length]}
+        ref={(el) => {
+          if (!el) return
+          for (let i = 0; i < lamps.length; i++) {
+            const L = lamps[i]
+            _q.setFromEuler(_e.set(0, L.ry, 0))
+            _m4.compose(_v.set(L.hx, 6.42, L.hz), _q, _s.set(1, 1, 1))
+            el.setMatrixAt(i, _m4)
+          }
+          el.instanceMatrix.needsUpdate = true
+        }}
+      >
+        <boxGeometry args={[0.34, 0.16, 0.85]} />
+        <meshStandardMaterial ref={lampMat} color={0xfff4da} emissive={0xffedb8} emissiveIntensity={0.3} />
+      </instancedMesh>
+      {Array.from({ length: LIVE_LIGHTS }).map((_, k) => (
+        <pointLight
+          key={k}
+          ref={(el) => { lightRefs.current[k] = el }}
+          position={[0, -60, 0]}
+          intensity={0}
+          distance={44}
+          decay={1.8}
+          color={0xffd9a0}
+        />
+      ))}
+    </group>
+  )
+}
+
+/* shared terrain height — value noise flattened under the road corridor and river */
+const terrainH = (() => {
+  const h2 = (ix, iz) => {
+    let n = (ix * 374761393 + iz * 668265263) | 0
+    n = ((n ^ (n >> 13)) * 1274126177) | 0
+    return (((n ^ (n >> 16)) >>> 0) % 100000) / 100000
+  }
+  const sm = (t) => t * t * (3 - 2 * t)
+  const vn = (x, z) => {
+    const ix = Math.floor(x), iz = Math.floor(z)
+    const fx = sm(x - ix), fz = sm(z - iz)
+    return h2(ix, iz) * (1 - fx) * (1 - fz) + h2(ix + 1, iz) * fx * (1 - fz)
+         + h2(ix, iz + 1) * (1 - fx) * fz + h2(ix + 1, iz + 1) * fx * fz
+  }
+  return (x, z) => {
+    let h = (vn(x / 150 + 31, z / 150 + 7) * 2 - 1) * 4 + (vn(x / 48 + 11, z / 48 + 3) * 2 - 1) * 2
+    const mask = THREE.MathUtils.clamp((Math.min(minDistToTrack(x, z), minDistToAltSurface(x, z)) - 55) / 130, 0, 1)
+    h *= mask * mask
+    if (x > RIVER.xMin - 14 && x < RIVER.xMax + 14 && z < RIVER.zMax + 8) h = -3 // river channel
+    return h
+  }
+})()
+
+/* rolling terrain beyond the flat corridor + scattered rocks and bushes */
+function Terrain({ gDiff, gNor, gRough }) {
+  const geo = useMemo(() => {
+    const size = 4200, seg = 100
+    const g = new THREE.PlaneGeometry(size, size, seg, seg)
+    g.rotateX(-Math.PI / 2)
+    const p = g.attributes.position
+    // the tunnel/trench corridor is open below grade — sink the terrain sheet
+    // there so it can't form a lid across the cutting (the flat ground above
+    // carries the precise holes; this sheet just has to stay out of the way)
+    const buried = []
+    for (let i = 0; i <= altN; i += 3) if (altPts[i].y < 0.2) buried.push(altPts[i])
+    const R2 = (TUN_HW + 15) ** 2
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i), z = p.getZ(i)
+      let sunk = false
+      for (const q of buried) {
+        const dx = x - q.x, dz = z - q.z
+        if (dx * dx + dz * dz < R2) { sunk = true; break }
+      }
+      p.setY(i, sunk ? -14 : terrainH(x, z) - 0.25)
+    }
+    g.computeVertexNormals()
+    return g
+  }, [])
+  const { rocks, bushes } = useMemo(() => {
+    let seed = 4241
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const rocks = [], bushes = []
+    for (let k = 0; k < 900 && rocks.length < 60; k++) {
+      const x = (rnd() - 0.5) * 1800, z = (rnd() - 0.5) * 1800
+      if (minDistToTrack(x, z) < HW + 24 || minDistToAltSurface(x, z) < TUN_HW + 8) continue
+      if (x > RIVER.xMin - 12 && x < RIVER.xMax + 12 && z < RIVER.zMax) continue
+      rocks.push({ x, z, y: terrainH(x, z) - 0.4, s: 0.5 + rnd() * 1.7, ry: rnd() * Math.PI * 2 })
+    }
+    for (let k = 0; k < 900 && bushes.length < 90; k++) {
+      const x = (rnd() - 0.5) * 1200, z = (rnd() - 0.5) * 1200
+      const d = minDistToTrack(x, z)
+      if (d < HW + 6 || d > 60 || minDistToAltSurface(x, z) < TUN_HW + 6) continue
+      if (x > RIVER.xMin - 12 && x < RIVER.xMax + 12 && z < RIVER.zMax) continue
+      bushes.push({ x, z, y: 0, s: 0.5 + rnd() * 0.8, ry: rnd() * Math.PI * 2 })
+    }
+    return { rocks, bushes }
+  }, [])
+  const scatter = (list, yScaleSquash) => (el) => {
+    if (!el) return
+    const col = new THREE.Color()
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i]
+      _q.setFromEuler(_e.set(0, t.ry, 0))
+      _m4.compose(_v.set(t.x, t.y, t.z), _q, _s.set(t.s, t.s * yScaleSquash, t.s))
+      el.setMatrixAt(i, _m4)
+      if (el.instanceColor !== undefined) {
+        col.setHSL(0.28, 0.32, 0.16 + (i % 5) * 0.02)
+        el.setColorAt(i, col)
+      }
+    }
+    el.instanceMatrix.needsUpdate = true
+    if (el.instanceColor) el.instanceColor.needsUpdate = true
+  }
+  return (
+    <group>
+      <mesh geometry={geo} receiveShadow>
+        <meshStandardMaterial map={gDiff} normalMap={gNor} roughnessMap={gRough} />
+      </mesh>
+      <instancedMesh args={[undefined, undefined, rocks.length]} castShadow ref={scatter(rocks, 0.75)}>
+        <dodecahedronGeometry args={[1.1, 0]} />
+        <meshStandardMaterial color={0x8b857a} roughness={0.95} />
+      </instancedMesh>
+      <instancedMesh args={[undefined, undefined, bushes.length]} ref={scatter(bushes, 0.62)}>
+        <icosahedronGeometry args={[1.2, 1]} />
+        <meshStandardMaterial color={0x2e4a26} roughness={1} />
+      </instancedMesh>
+    </group>
+  )
+}
+
+/* 6 slow AI cars on spline lane offsets — traffic to overtake */
+const AI_COUNT = 6
+function Traffic() {
+  const bodyRef = useRef()
+  const trimRef = useRef()
+  const hitAt = useRef(-9)
+  const cars = useMemo(() => Array.from({ length: AI_COUNT }, (_, i) => ({
+    si: ((i + 0.5) / AI_COUNT) * N,
+    lane: (i % 2 ? 1 : -1) * (2.0 + (i % 3) * 0.9),
+    speed: 17 + ((i * 37) % 9), // 61-93 km/h
+  })), [])
+  useMemo(() => { game.ai = cars.map(() => ({ x: 0, z: 0 })) }, [cars])
+  const geoBody = useMemo(() => {
+    const b = new THREE.BoxGeometry(1.75, 0.7, 4.1); b.translate(0, 0.72, 0)
+    const c = new THREE.BoxGeometry(1.5, 0.52, 1.9); c.translate(0, 1.3, -0.15)
+    return BufferGeometryUtils.mergeGeometries([b, c])
+  }, [])
+  const geoTrim = useMemo(() => {
+    const parts = []
+    const wheel = new THREE.CylinderGeometry(0.33, 0.33, 0.26, 10)
+    wheel.rotateZ(Math.PI / 2)
+    for (const [x, z] of [[-0.85, 1.3], [0.85, 1.3], [-0.85, -1.3], [0.85, -1.3]]) {
+      const w = wheel.clone(); w.translate(x, 0.33, z); parts.push(w)
+    }
+    const under = new THREE.BoxGeometry(1.6, 0.3, 3.9); under.translate(0, 0.3, 0)
+    parts.push(under)
+    return BufferGeometryUtils.mergeGeometries(parts)
+  }, [])
+  useFrame((state, delta) => {
+    const dt = Math.min(delta, 0.05)
+    const body = bodyRef.current, trim = trimRef.current
+    if (!body || !trim) return
+    for (let i = 0; i < AI_COUNT; i++) {
+      const c = cars[i]
+      c.si = (c.si + c.speed * dt / 3.11) % N // ~3.11 m between spline samples
+      const i0 = Math.floor(c.si), f = c.si - i0
+      const p0 = pts[i0], p1 = pts[(i0 + 1) % N]
+      const n = normalAt(i0), t = tangentAt(i0)
+      const x = p0.x + (p1.x - p0.x) * f + n.x * c.lane
+      const z = p0.z + (p1.z - p0.z) * f + n.z * c.lane
+      _q.setFromEuler(_e.set(0, Math.atan2(t.x, t.z), 0))
+      _m4.compose(_v.set(x, 0, z), _q, _s.set(1, 1, 1))
+      body.setMatrixAt(i, _m4)
+      trim.setMatrixAt(i, _m4)
+      game.ai[i].x = x; game.ai[i].z = z
+      // rear-ending traffic costs real speed
+      const dx = game.pos.x - x, dz = game.pos.z - z
+      if (game.route === 'main' && game.y < 1 && dx * dx + dz * dz < 7.5
+          && game.kmh > 30 && state.clock.elapsedTime - hitAt.current > 2) {
+        hitAt.current = state.clock.elapsedTime
+        game.vf *= 0.4
+        game.bump = 1
+        pushToast('⚠ TRAFFIC!')
+      }
+    }
+    body.instanceMatrix.needsUpdate = true
+    trim.instanceMatrix.needsUpdate = true
+  })
+  const paint = (el) => {
+    if (!el) return
+    const col = new THREE.Color()
+    const hues = [0xc23b2e, 0xe0dbd2, 0x33607f, 0x8c8f96, 0x2f6b3c, 0x6b4a92]
+    for (let i = 0; i < AI_COUNT; i++) { col.setHex(hues[i]); el.setColorAt(i, col) }
+    if (el.instanceColor) el.instanceColor.needsUpdate = true
+  }
+  return (
+    <group>
+      <instancedMesh ref={(el) => { bodyRef.current = el; paint(el) }} args={[geoBody, undefined, AI_COUNT]} castShadow frustumCulled={false}>
+        <meshStandardMaterial color={0xffffff} metalness={0.6} roughness={0.35} />
+      </instancedMesh>
+      <instancedMesh ref={trimRef} args={[geoTrim, undefined, AI_COUNT]} frustumCulled={false}>
+        <meshStandardMaterial color={0x15171b} roughness={0.85} />
+      </instancedMesh>
+    </group>
+  )
+}
+
+/* overhead sign gantry ahead of the tunnel/flyover branch */
+function RouteGantry() {
+  const cfg = useMemo(() => {
+    const i = (JUNCTION.iA - 30 + N) % N
+    const p = pts[i], t = tangentAt(i)
+    const c = document.createElement('canvas')
+    c.width = 512; c.height = 96
+    const g = c.getContext('2d')
+    g.fillStyle = '#0d4a1e'; g.fillRect(0, 0, 512, 96)
+    g.strokeStyle = '#fff'; g.lineWidth = 4; g.strokeRect(6, 6, 500, 84)
+    g.fillStyle = '#fff'; g.font = '900 40px Segoe UI, system-ui'
+    g.textAlign = 'center'; g.textBaseline = 'middle'
+    g.fillText(`RIVER TUNNEL ${JUNCTION.sideA > 0 ? '→' : '←'}`, 256, 48)
+    const tex = new THREE.CanvasTexture(c)
+    tex.colorSpace = THREE.SRGBColorSpace
+    return { pos: [p.x, 0, p.z], yaw: -Math.atan2(t.x, t.z), tex }
+  }, [])
+  return (
+    <group position={cfg.pos} rotation-y={cfg.yaw}>
+      <mesh position={[-(HW + 1.6), 3.4, 0]} castShadow>
+        <boxGeometry args={[0.4, 6.8, 0.4]} />
+        <meshStandardMaterial color={0x2a2e36} metalness={0.7} roughness={0.35} />
+      </mesh>
+      <mesh position={[HW + 1.6, 3.4, 0]} castShadow>
+        <boxGeometry args={[0.4, 6.8, 0.4]} />
+        <meshStandardMaterial color={0x2a2e36} metalness={0.7} roughness={0.35} />
+      </mesh>
+      <mesh position={[0, 6.2, 0]} castShadow>
+        <boxGeometry args={[(HW + 1.85) * 2, 1.5, 0.2]} />
+        <meshStandardMaterial map={cfg.tex} emissive={0xffffff} emissiveMap={cfg.tex} emissiveIntensity={0.3} />
+      </mesh>
+    </group>
+  )
+}
+
 /* ground plane with rectangular holes where the tunnel descends below grade */
 function groundGeometry() {
   const shape = new THREE.Shape()
   const S = 2100
   shape.moveTo(-S, -S); shape.lineTo(S, -S); shape.lineTo(S, S); shape.lineTo(-S, S)
-  // clusters of below-grade samples whose ceiling still pokes above ground
+  // clusters of below-grade samples that need the surface opened: open cuttings
+  // and near-portal tube whose ceiling pokes above ground. Deep buried tube gets
+  // no hole, and neither do the at-grade junction merges (would gut the ground
+  // beside the main straight).
   const clusters = []
   let cur = null
-  for (let i = TUNNEL.i0; i <= TUNNEL.i1; i++) {
+  for (let i = 0; i <= altN; i++) {
     const p = altPts[i]
-    if (p.y > -(TUN_H + 0.6)) {
+    if (p.y < -0.15 && p.y > -(TUN_H + 0.6)) {
       if (!cur) { cur = { mnX: 1e9, mxX: -1e9, mnZ: 1e9, mxZ: -1e9 }; clusters.push(cur) }
       cur.mnX = Math.min(cur.mnX, p.x); cur.mxX = Math.max(cur.mxX, p.x)
       cur.mnZ = Math.min(cur.mnZ, p.z); cur.mxZ = Math.max(cur.mxZ, p.z)
@@ -1025,6 +1477,10 @@ export default function Track() {
       curbOut: ribbonGeometry(HW, HW + 1.3, 0.06, stripe),
       curbIn: ribbonGeometry(-HW - 1.3, -HW, 0.06, stripe),
       center: ribbonGeometry(-0.25, 0.25, 0.1, dashes),
+      edgeOut: ribbonGeometry(HW - 0.45, HW - 0.15, 0.03, null, 0.2), // painted lane edges
+      edgeIn: ribbonGeometry(-HW + 0.15, -HW + 0.45, 0.03, null, 0.2),
+      wearL: ribbonGeometry(-1.85, -0.75, 0.028, null, 0.2), // tire-polished strips
+      wearR: ribbonGeometry(0.75, 1.85, 0.028, null, 0.2),
       railOut: wallGeometry(HW + 2.4, 0.25, 0.85, skipOut),
       railIn: wallGeometry(-HW - 2.4, 0.25, 0.85, skipIn),
       startLine: new THREE.PlaneGeometry(HW * 2, 3),
@@ -1071,13 +1527,26 @@ export default function Track() {
         />
       </mesh>
       <mesh geometry={geo.curbOut} receiveShadow>
-        <meshStandardMaterial vertexColors roughness={0.7} side={THREE.DoubleSide} />
+        <meshStandardMaterial vertexColors roughness={0.7} side={THREE.DoubleSide} polygonOffset polygonOffsetFactor={-1} />
       </mesh>
       <mesh geometry={geo.curbIn} receiveShadow>
-        <meshStandardMaterial vertexColors roughness={0.7} side={THREE.DoubleSide} />
+        <meshStandardMaterial vertexColors roughness={0.7} side={THREE.DoubleSide} polygonOffset polygonOffsetFactor={-1} />
       </mesh>
       <mesh geometry={geo.center}>
-        <meshStandardMaterial vertexColors roughness={0.6} side={THREE.DoubleSide} />
+        <meshStandardMaterial vertexColors roughness={0.6} side={THREE.DoubleSide} polygonOffset polygonOffsetFactor={-1} />
+      </mesh>
+      {/* painted lane edges + tire-wear strips (decals via polygonOffset) */}
+      <mesh geometry={geo.edgeOut}>
+        <meshStandardMaterial color={0xe8e8e8} roughness={0.6} side={THREE.DoubleSide} polygonOffset polygonOffsetFactor={-1} />
+      </mesh>
+      <mesh geometry={geo.edgeIn}>
+        <meshStandardMaterial color={0xe8e8e8} roughness={0.6} side={THREE.DoubleSide} polygonOffset polygonOffsetFactor={-1} />
+      </mesh>
+      <mesh geometry={geo.wearL}>
+        <meshBasicMaterial color={0x000000} transparent opacity={0.14} polygonOffset polygonOffsetFactor={-1} depthWrite={false} />
+      </mesh>
+      <mesh geometry={geo.wearR}>
+        <meshBasicMaterial color={0x000000} transparent opacity={0.14} polygonOffset polygonOffsetFactor={-1} depthWrite={false} />
       </mesh>
 
       {/* guardrails */}
@@ -1132,6 +1601,14 @@ export default function Track() {
 
       {/* neighborhood along the circuit */}
       <Buildings />
+      <Streetlights />
+      <RouteGantry />
+
+      {/* rolling terrain + scatter beyond the flat corridor */}
+      <Terrain gDiff={gDiff} gNor={gNor} gRough={gRough} />
+
+      {/* slow AI traffic on the circuit */}
+      <Traffic />
 
       {/* forest — instanced conifers (photoscan pines cost too much on integrated GPUs) */}
       <ConiferForest />

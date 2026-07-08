@@ -1,11 +1,12 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
-import * as THREE from 'three'
+import { ACESFilmicToneMapping } from 'three'
 import { Canvas } from '@react-three/fiber'
 import { Environment, useProgress } from '@react-three/drei'
 import { motion, AnimatePresence } from 'framer-motion'
 import Track from './components/Track'
 import Car from './components/Car'
 import HUD from './components/HUD'
+import Effects from './components/Effects'
 import { initInput } from './game/state'
 
 function Loader({ onDone }) {
@@ -13,10 +14,10 @@ function Loader({ onDone }) {
   const [visible, setVisible] = useState(true)
   const done = useRef(false)
   useEffect(() => {
-    if (!done.current && !active && progress >= 100) {
-      done.current = true
-      setTimeout(() => { setVisible(false); onDone() }, 500)
-    }
+    if (done.current || active || progress < 100) return
+    done.current = true
+    const id = setTimeout(() => { setVisible(false); onDone() }, 500)
+    return () => clearTimeout(id)
   }, [progress, active, onDone])
   return (
     <AnimatePresence>
@@ -46,22 +47,23 @@ export default function App() {
   return (
     <>
       <Canvas
-        shadows="basic"
+        shadows
         dpr={1}
         camera={{ fov: 62, near: 0.5, far: 2500, position: [0, 5, -250] }}
         gl={{
-          antialias: true,
+          antialias: false, // SMAA in the composer handles AA
           powerPreference: 'high-performance',
-          toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.0,
+          toneMapping: ACESFilmicToneMapping,
+          toneMappingExposure: 1.1,
         }}
       >
+        {/* distance fog — color animated by the day-night cycle in Car.jsx */}
         <fog attach="fog" args={['#d8b48f', 450, 1400]} />
-        <ambientLight color={0x445566} intensity={0.5} />
         <Suspense fallback={null}>
           <Environment files="/assets/venice_sunset_1k.hdr" background />
           <Track />
           <Car />
+          <Effects />
         </Suspense>
       </Canvas>
       <HUD ready={ready} />

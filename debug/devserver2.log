@@ -1,0 +1,55 @@
+
+  [32m[1mVITE[22m v5.4.21[39m  [2mready in [0m[1m3131[22m[2m[0m ms[22m
+
+  [32m➜[39m  [1mLocal[22m:   [36mhttp://localhost:[1m5199[22m/[39m
+[2m  [32m➜[39m  [1mNetwork[22m[2m: use [22m[1m--host[22m[2m to expose[22m
+[2m8:39:22 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m8:39:30 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m8:39:33 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m8:40:13 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m8:44:28 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m8:49:05 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m8:52:23 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:33:11 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m11:33:43 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m11:33:44 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m11:33:58 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m11:34:02 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m11:34:17 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m11:39:01 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:39:06 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:39:14 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:39:15 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:39:32 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:39:39 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:39:42 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:39:45 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m11:39:46 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.jsx, /src/components/Track.jsx, /src/components/HUD.jsx, /src/components/Car.jsx[22m
+[2m11:39:47 pm[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.jsx, /src/components/Track.jsx, /src/components/HUD.jsx, /src/components/Car.jsx[22m
+[2m12:52:55 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m2:27:27 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m2:27:27 am[22m [36m[1m[vite][22m[39m [33mhmr invalidate [39m[2m/src/components/CarModel.jsx[22m Could not Fast Refresh ("makePaint" export is incompatible). Learn more at https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react#consistent-components-exports
+[2m2:27:27 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m2:28:14 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m2:28:14 am[22m [36m[1m[vite][22m[39m [33mhmr invalidate [39m[2m/src/components/CarModel.jsx[22m Could not Fast Refresh ("makePaint" export is incompatible). Learn more at https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react#consistent-components-exports
+[2m2:28:14 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m2:40:46 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.jsx, /src/components/Track.jsx, /src/components/HUD.jsx, /src/components/Car.jsx[22m
+[2m2:40:46 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.jsx, /src/components/Track.jsx, /src/components/HUD.jsx, /src/components/Car.jsx[22m
+[2m2:41:27 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m2:41:28 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m2:41:56 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m2:41:57 am[22m [36m[1m[vite][22m[39m [33mhmr invalidate [39m[2m/src/components/CarModel.jsx[22m Could not Fast Refresh ("makePaint" export is incompatible). Learn more at https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react#consistent-components-exports
+[2m2:41:57 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m2:41:58 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/CarModel.jsx[22m
+[2m2:41:58 am[22m [36m[1m[vite][22m[39m [33mhmr invalidate [39m[2m/src/components/CarModel.jsx[22m Could not Fast Refresh ("makePaint" export is incompatible). Learn more at https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react#consistent-components-exports
+[2m2:41:58 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Car.jsx[22m
+[2m2:42:22 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Effects.jsx[22m
+[2m2:42:25 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Track.jsx[22m
+[2m2:42:33 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Track.jsx[22m
+[2m2:43:03 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Track.jsx[22m
+[2m2:43:12 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Track.jsx[22m
+[2m2:43:17 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Track.jsx[22m
+[2m2:43:22 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Track.jsx[22m
+[2m3:01:59 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Track.jsx[22m
+[2m3:01:59 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Track.jsx[22m
+[2m3:02:01 am[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/Effects.jsx[22m
