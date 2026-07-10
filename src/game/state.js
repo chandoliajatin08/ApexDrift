@@ -1,8 +1,12 @@
 import * as THREE from 'three'
+import { SEPANG_TRACK } from './maps/sepangTrack.data'
 
 /* ---------- constants ---------- */
-export const HW = 8                // half width of road
-export const N = 900               // samples along the loop
+/* HW, N, SECTORS, ALT_HW and the spline arrays below are the ACTIVE track's
+   values. They are `let` because setActiveMap() swaps them between the city and
+   Sepang tracks (ES module live bindings, so every importer sees the swap). */
+export let HW = 8                  // half width of road
+export let N = 900                 // samples along the loop
 export const WHEEL_R = 0.34
 const SCALE = 2.4                  // world scale — ~2.8 km lap
 
@@ -24,10 +28,22 @@ export const CARS = [
     color: 0x0a1a4f, topKmh: 400, engine: 55, cs: 290, df: 0.3,
     blurb: 'Monster speed — brake early!',
   },
+  {
+    id: 'mercedes', name: 'Mercedes Biome', trim: 'Silver Arrow',
+    color: 0xc7ccd1, topKmh: 350, engine: 48, cs: 372, df: 0.28,
+    blurb: 'Silky-smooth handling — glued to the line',
+  },
+  {
+    id: 'spark', name: 'Spark SRT05e', trim: 'Formula GP',
+    color: 0xe10600, topKmh: 600, engine: 78, cs: 480, df: 0.7,
+    f1: true,            // open-wheel: quick steer, savage brakes, aero grip, slow coast-down
+    maps: ['sepang'],    // built for the Sepang circuit — only selectable there
+    blurb: 'F1 — 600 km/h, huge downforce & braking. Sepang only.',
+  },
 ]
 
 export const RACE_LAPS = 3
-export const SECTORS = [300, 600] // sector boundaries in spline indices (finish = 3rd)
+export let SECTORS = [300, 600] // sector boundaries in spline indices (finish = 3rd); per-map
 
 /* ---------- track spline — long bottom straight for top-speed runs ---------- */
 const ctrl = [
@@ -38,7 +54,7 @@ const ctrl = [
 ].map((p) => new THREE.Vector3(p[0] * SCALE, 0, p[1] * SCALE))
 
 export const curve = new THREE.CatmullRomCurve3(ctrl, true, 'catmullrom', 0.6)
-export const pts = (() => {
+export let pts = (() => {
   const p = curve.getSpacedPoints(N)
   p.pop()
   return p
@@ -62,6 +78,30 @@ export function nearestIdx(x, z) {
     const d = dx * dx + dz * dz
     if (d < bd) { bd = d; bi = i }
   }
+  return { idx: bi, dist: Math.sqrt(bd) }
+}
+/* per-point half-width / lateral bank — real tracks carry arrays, city is constant */
+export function hwAt(i) {
+  const h = game.track.hw
+  return h ? h[(((i | 0) % N) + N) % N] : HW
+}
+export function bankAt(i) {
+  const b = game.track.bank
+  return b ? b[(((i | 0) % N) + N) % N] : 0
+}
+/* windowed nearest — the last known index anchors the search so Sepang's two
+   near-parallel straights (~25 m apart) can never steal the car's spline index
+   (which would corrupt laps/sectors). Falls back to a global scan when the car
+   is far from the hinted window (teleport/reset). */
+export function nearestIdxNear(x, z, hint, win = 80) {
+  let bi = 0, bd = Infinity
+  for (let k = -win; k <= win; k++) {
+    const i = (((hint + k) | 0) % N + N) % N
+    const dx = pts[i].x - x, dz = pts[i].z - z
+    const d = dx * dx + dz * dz
+    if (d < bd) { bd = d; bi = i }
+  }
+  if (bd > 45 * 45) return nearestIdx(x, z) // lost — full rescan
   return { idx: bi, dist: Math.sqrt(bd) }
 }
 export function minDistToTrack(x, z) {
@@ -110,19 +150,22 @@ const altCtrl = [
   pts[iB].clone(), pts[(iB + 10) % N].clone(),
 ]
 export const altCurve = new THREE.CatmullRomCurve3(altCtrl, false, 'catmullrom', 0.5)
-export const altN = 700
-export const altPts = altCurve.getSpacedPoints(altN) // length altN + 1
+export let altN = 700
+export let altPts = altCurve.getSpacedPoints(altN) // length altN + 1
 
 export function altTangentAt(i) {
+  if (!altPts.length) return new THREE.Vector3(0, 0, 1)
   const a = altPts[Math.max(0, i - 1)]
   const b = altPts[Math.min(altN, i + 1)]
   return new THREE.Vector3().subVectors(b, a).normalize()
 }
 export function altNormalAt(i) {
+  if (!altPts.length) return new THREE.Vector3(1, 0, 0)
   const t = altTangentAt(i)
   return new THREE.Vector3(-t.z, 0, t.x).normalize()
 }
 export function altNearest(x, z, y = 0) {
+  if (!altPts.length) return { idx: 0, dist: Infinity } // map has no alt route
   let bi = 0, bd = Infinity
   for (let i = 0; i <= altN; i++) {
     const p = altPts[i]
@@ -147,7 +190,7 @@ const tunnelRun = (() => {
   return best
 })()
 export const TUNNEL = { i0: tunnelRun[0], i1: tunnelRun[1] }
-export const altSeg = altPts.map((p, i) => {
+export let altSeg = altPts.map((p, i) => {
   if (i >= TUNNEL.i0 && i <= TUNNEL.i1) {
     const inRiver = p.x > RIVER.xMin + 7 && p.x < RIVER.xMax - 7 && p.z < -70 && p.z > -302 && p.y < -6
     return inRiver ? 'glass' : 'tunnel'
@@ -173,10 +216,60 @@ const sideOf = (i, p) => {
   const n = normalAt(i)
   return Math.sign((p.x - pts[i].x) * n.x + (p.z - pts[i].z) * n.z) || 1
 }
-export const JUNCTION = {
+export let JUNCTION = {
   iA, iB, win: 18,
   sideA: sideOf(iA, altPts[50]),
   sideB: sideOf(iB, altPts[altN - 50]),
+}
+
+/* ---------- multi-map support ----------
+   Everything above is the CITY track and is now the ACTIVE track's data. We
+   snapshot it, build the Sepang track from its racing line, and swap the `let`
+   exports between them in setActiveMap(). Because ES module exports are live
+   bindings, Car/Track/HUD see the swap without changing their imports. */
+// sentinel junction for maps with no alt route: win=0 makes every ringDist
+// proximity test false, so Car.jsx never tries to switch onto a missing ramp.
+const SAFE_JUNCTION = { iA: -1, iB: -1, win: 0, sideA: 1, sideB: 1 }
+const cityTrack = {
+  id: 'city', pts, N, HW, SECTORS,
+  altPts, altN, altSeg, JUNCTION, hasAlt: true,
+  start: 0,
+}
+
+// Sepang is the REAL circuit extracted from the uploaded GLB's road mesh:
+// a closed spline of 1109 samples (~5 m apart, 5543 m — the true lap length)
+// with per-point half-width (real painted edges), elevation and lateral bank.
+// It races exactly like the city spline (laps/sectors/ghost/walls all active).
+const sepangTrack = (() => {
+  const T = SEPANG_TRACK
+  const p = T.pts.map((a) => new THREE.Vector3(a[0], a[1], a[2]))
+  return {
+    id: 'sepang', pts: p, N: T.n, HW: 7.5,
+    hw: T.hw,               // per-point half-width (m) to the painted edge
+    bank: T.bank,           // lateral slope (m of rise per m toward +normal)
+    lapLen: T.lapLen,
+    SECTORS: [Math.round(T.n / 3), Math.round((2 * T.n) / 3)],
+    altPts: [], altN: 0, altSeg: [], JUNCTION: SAFE_JUNCTION, hasAlt: false,
+    start: T.n - 3, // grid a few meters BEFORE the start line, under the gantry
+    startHeading: T.startHeading,
+  }
+})()
+
+export const MAPS = [
+  { id: 'city', name: 'Riverside Circuit', blurb: 'City streets · flyover · river tunnel' },
+  { id: 'sepang', name: 'Sepang International', blurb: 'Malaysian F1 GP circuit' },
+]
+const tracks = { city: cityTrack, sepang: sepangTrack }
+
+/* swap the active track. Reassigns the live-binding exports and re-seeds the car
+   at the new grid. Called from the map-select UI before the world mounts. */
+export function setActiveMap(id) {
+  const t = tracks[id] || cityTrack
+  pts = t.pts; N = t.N; HW = t.HW; SECTORS = t.SECTORS
+  altPts = t.altPts; altN = t.altN; altSeg = t.altSeg; JUNCTION = t.JUNCTION
+  game.map = id
+  game.track = t
+  resetRace()
 }
 
 /* ---------- mutable game state (written by physics, read by HUD) ---------- */
@@ -189,6 +282,9 @@ export const game = {
   vf: 0, vr: 0, steer: 0, wheelSpin: 0,
   kmh: 0, onTrack: true, onCurb: false,
   route: 'main', y: 0, pitch: 0, altIdx: 0, seg: 'ground',
+  navIdx: 0, // spline-index hint for the windowed nearest lookup
+  cam: 0,    // camera mode: 0 chase · 1 close chase · 2 front
+  count: -1, // countdown step (drives the 3D start lights): 0,1,2 red · 3 GO · -1 idle
   started: false, raceOn: false, raceOver: false,
   muted: false, wrongWay: false, wrongTime: 0,
   lap: 1, lapStart: 0, passedHalf: false, prevIdx: 0, lapDirty: false,
@@ -196,6 +292,7 @@ export const game = {
   best: ls ? Number(ls.getItem('apex-best')) || null : null,
   toast: null, toastId: 0,
   spec: CARS[0],
+  map: 'city', track: cityTrack, // active map/track, swapped by setActiveMap()
   /* realism-pass state */
   nitro: 1, nitroOn: false,
   drift: {
@@ -225,10 +322,14 @@ export function saveGhost(rec, sectors) {
 /* back to the grid for a fresh race (post-race summary → RESTART) */
 export function resetRace() {
   const g = game
-  g.pos.copy(pts[0])
-  g.heading = Math.atan2(tangentAt(0).x, tangentAt(0).z)
-  g.vf = 0; g.vr = 0; g.steer = 0; g.y = 0; g.pitch = 0
-  g.route = 'main'; g.seg = 'ground'; g.prevIdx = 0; g.passedHalf = false; g.lapDirty = false
+  const s0 = game.track.start || 0
+  g.pos.copy(pts[s0])
+  g.heading = game.track.startHeading ?? Math.atan2(tangentAt(s0).x, tangentAt(s0).z)
+  g.y = pts[s0].y || 0
+  g.navIdx = s0
+  g.count = -1
+  g.vf = 0; g.vr = 0; g.steer = 0; g.pitch = 0
+  g.route = 'main'; g.seg = 'ground'; g.prevIdx = s0; g.passedHalf = false; g.lapDirty = false
   g.lap = 1; g.lapTimes = []; g.totalTime = 0; g.lastLap = null
   g.started = false; g.raceOn = false; g.raceOver = false
   g.nitro = 1; g.nitroOn = false
@@ -245,9 +346,14 @@ export function pushToast(text) {
 /* ---------- input ---------- */
 export const keys = {}
 
-/* debug/autopilot hook */
+/* debug/autopilot hook — reads LIVE track data (post-swap) via getters */
 if (typeof window !== 'undefined' && import.meta.env.DEV) {
-  window.__apex = { game, keys, pts, N, tangentAt, nearestIdx, altPts, altN, altTangentAt, altNearest, altSeg }
+  window.__apex = {
+    game, keys, tangentAt, nearestIdx, nearestIdxNear, hwAt, bankAt,
+    altTangentAt, altNearest,
+    get pts() { return pts }, get N() { return N },
+    get altPts() { return altPts }, get altN() { return altN }, get altSeg() { return altSeg },
+  }
 }
 
 export function initInput() {

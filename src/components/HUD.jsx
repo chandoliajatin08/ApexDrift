@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { game, pts, N, CARS, altPts, altN, RACE_LAPS, resetRace } from '../game/state'
+import { game, pts, N, CARS, MAPS, altPts, altN, RACE_LAPS, resetRace, setActiveMap } from '../game/state'
 import { initAudio } from '../game/audio'
 
 const fmt = (ms) => {
@@ -14,13 +14,15 @@ const spring = { type: 'spring', stiffness: 120, damping: 16 }
 
 /* ---------- car selection ---------- */
 function CarSelect({ onPick }) {
+  // a car with a `maps` list is restricted to those maps (e.g. the F1 car is Sepang-only)
+  const cars = CARS.filter((c) => !c.maps || c.maps.includes(game.map))
   return (
     <motion.div className="select" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
       <motion.h2 initial={{ y: -24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={spring}>
         CHOOSE YOUR CAR
       </motion.h2>
       <div className="cards">
-        {CARS.map((c, i) => (
+        {cars.map((c, i) => (
           <motion.button
             key={c.id}
             className="carCard"
@@ -43,6 +45,34 @@ function CarSelect({ onPick }) {
   )
 }
 
+/* ---------- map selection (shown before car select) ---------- */
+function MapSelect({ onPick }) {
+  return (
+    <motion.div className="select" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <motion.h2 initial={{ y: -24, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={spring}>
+        CHOOSE A CIRCUIT
+      </motion.h2>
+      <div className="cards">
+        {MAPS.map((m, i) => (
+          <motion.button
+            key={m.id}
+            className="carCard"
+            initial={{ y: 40, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            transition={{ ...spring, delay: 0.1 + i * 0.12 }}
+            whileHover={{ scale: 1.06, y: -6 }}
+            whileTap={{ scale: 0.96 }}
+            onClick={() => onPick(m)}
+          >
+            <b>{m.name}</b>
+            <span className="blurb">{m.blurb}</span>
+          </motion.button>
+        ))}
+      </div>
+    </motion.div>
+  )
+}
+
 /* ---------- countdown ---------- */
 function Countdown({ ready }) {
   const [step, setStep] = useState(-1)
@@ -52,11 +82,12 @@ function Countdown({ ready }) {
     const timers = []
     seq.forEach((_, i) => timers.push(setTimeout(() => {
       setStep(i)
+      game.count = i // the 3D start-light gantry mirrors the countdown
       if (i === 3) {
         game.started = true
         game.raceOn = true
         game.lapStart = performance.now()
-        timers.push(setTimeout(() => setStep(4), 900))
+        timers.push(setTimeout(() => { setStep(4); game.count = 4 }, 900))
       }
     }, 900 * (i + 1))))
     return () => timers.forEach(clearTimeout)
@@ -165,13 +196,15 @@ function Minimap() {
       }
       mm.closePath()
       mm.strokeStyle = 'rgba(255,255,255,.9)'; mm.lineWidth = 4; mm.lineJoin = 'round'; mm.stroke()
-      // alt route: flyover + underwater tunnel
-      mm.beginPath()
-      for (let i = 0; i <= altN; i += 6) {
-        const [x, y] = mp(altPts[i])
-        i === 0 ? mm.moveTo(x, y) : mm.lineTo(x, y)
+      // alt route: flyover + underwater tunnel (only on maps that have one)
+      if (altPts.length) {
+        mm.beginPath()
+        for (let i = 0; i <= altN; i += 6) {
+          const [x, y] = mp(altPts[i])
+          i === 0 ? mm.moveTo(x, y) : mm.lineTo(x, y)
+        }
+        mm.strokeStyle = 'rgba(90,210,255,.85)'; mm.lineWidth = 2.5; mm.stroke()
       }
-      mm.strokeStyle = 'rgba(90,210,255,.85)'; mm.lineWidth = 2.5; mm.stroke()
       const [sx, sy] = mp(pts[0])
       mm.fillStyle = '#ffe95e'; mm.fillRect(sx - 3, sy - 3, 6, 6)
       // AI traffic dots
@@ -201,11 +234,12 @@ function Minimap() {
 }
 
 /* ---------- HUD root ---------- */
-export default function HUD({ ready }) {
+export default function HUD({ ready, onPickMap }) {
   const [, setTick] = useState(0)
   const [toast, setToast] = useState(null)
   const [driftPop, setDriftPop] = useState(null)
   const [sectorPop, setSectorPop] = useState(null)
+  const [mapPicked, setMapPicked] = useState(false)
   const [chosen, setChosen] = useState(false)
   const [raceKey, setRaceKey] = useState(0)
   const lastToast = useRef(0)
@@ -326,17 +360,27 @@ export default function HUD({ ready }) {
       </motion.div>
 
       <motion.div className="mapWrap" initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ ...spring, delay: 0.25 }}>
-        <Minimap />
+        <Minimap key={game.map} />
       </motion.div>
 
       <motion.div className="card help" initial={{ y: 30, opacity: 0 }} animate={{ y: 0, opacity: 0.8 }} transition={{ ...spring, delay: 0.35 }}>
-        W/↑ throttle · S/↓ brake · A/D steer · SPACE drift · N nitro · R reset · M {game.muted ? 'unmute 🔇' : 'mute 🔊'}
+        W/↑ throttle · S/↓ brake · A/D steer · SPACE drift · N nitro · C camera · R reset · M {game.muted ? 'unmute 🔇' : 'mute 🔊'}
       </motion.div>
 
       {game.wrongWay && <div className="wrongway">⚠ WRONG WAY</div>}
 
+      {/* map select → car select → countdown */}
       <AnimatePresence>
-        {ready && !chosen && (
+        {ready && !mapPicked && (
+          <MapSelect
+            key="mapselect"
+            onPick={(m) => { setActiveMap(m.id); onPickMap?.(m.id); setMapPicked(true) }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {ready && mapPicked && !chosen && (
           <CarSelect
             key="select"
             onPick={(c) => { game.spec = c; setChosen(true); initAudio() }}
@@ -344,7 +388,7 @@ export default function HUD({ ready }) {
         )}
       </AnimatePresence>
 
-      <Countdown key={raceKey} ready={ready && chosen} />
+      <Countdown key={raceKey} ready={ready && mapPicked && chosen} />
 
       <AnimatePresence>
         {toast && (

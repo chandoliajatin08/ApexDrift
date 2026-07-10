@@ -904,9 +904,12 @@ function AltRoute({ aDiff, aNor, aRough }) {
         </mesh>
       )}
       {built.glass && (
-        <mesh geometry={built.glass}>
+        <mesh geometry={built.glass} renderOrder={2}>
           <meshPhysicalMaterial
-            color={0xbfe8f2} transparent opacity={0.22} roughness={0.06} metalness={0}
+            color={0x9fdfe8} transparent opacity={0.16} roughness={0.02} metalness={0}
+            transmission={0.85} thickness={0.5} ior={1.33}
+            clearcoat={1} clearcoatRoughness={0.04}
+            reflectivity={0.35} envMapIntensity={1.4}
             side={THREE.DoubleSide} depthWrite={false}
           />
         </mesh>
@@ -997,23 +1000,98 @@ function AltRoute({ aDiff, aNor, aRough }) {
   )
 }
 
-/* underwater surroundings seen through the glass tube */
+/* underwater surroundings seen through the glass tube — depth gradient,
+   descending god-ray shafts, caustics on the bed, and distance murk so the
+   volume reads as submerged rather than a flat teal box */
 function WaterVolume() {
+  const wallRef = useRef()
+  const bedRef = useRef()
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime
+    if (wallRef.current) wallRef.current.uniforms.uTime.value = t
+    if (bedRef.current) bedRef.current.uniforms.uTime.value = t
+  })
+  const wallShader = useMemo(() => ({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.BackSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uSurface: { value: new THREE.Color(0x2b8ea6) }, // lit teal just under the surface
+      uDeep: { value: new THREE.Color(0x041f2e) },    // near-black blue at the bed
+      uBed: { value: RIVER.bed },
+    },
+    vertexShader: /* glsl */`
+      varying vec3 vWorld;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uBed;
+      uniform vec3 uSurface, uDeep;
+      varying vec3 vWorld;
+      void main() {
+        // vertical depth gradient: 0 at the surface (y=0), 1 at the bed
+        float depth = clamp(vWorld.y / uBed, 0.0, 1.0);
+        vec3 col = mix(uSurface, uDeep, depth * depth);
+        // descending god-ray shafts — bright bands that drift across x and fade down
+        float shaft = sin(vWorld.x * 0.10 + uTime * 0.25) * 0.5 + 0.5;
+        shaft *= sin(vWorld.x * 0.037 - uTime * 0.15 + vWorld.z * 0.02) * 0.5 + 0.5;
+        shaft = pow(shaft, 3.0) * (1.0 - depth) * 0.6;
+        col += vec3(0.35, 0.65, 0.7) * shaft;
+        // distance murk — far walls dissolve into deep blue so there is no hard edge
+        float murk = smoothstep(40.0, 190.0, abs(vWorld.z + 180.0));
+        col = mix(col, uDeep, murk);
+        // fade the whole volume out toward the far end so the box never reads as a wall
+        float a = mix(0.98, 0.6, murk);
+        gl_FragColor = vec4(col, a);
+      }`,
+  }), [])
+  const bedShader = useMemo(() => ({
+    uniforms: {
+      uTime: { value: 0 },
+      uBase: { value: new THREE.Color(0x14303a) },
+      uCaustic: { value: new THREE.Color(0x3f9fb0) },
+    },
+    vertexShader: /* glsl */`
+      varying vec3 vWorld;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime;
+      uniform vec3 uBase, uCaustic;
+      varying vec3 vWorld;
+      // cheap animated caustic web from crossing sine ripples
+      float caustic(vec2 p) {
+        float a = sin(p.x * 0.5 + uTime * 0.9) + sin(p.y * 0.55 - uTime * 0.7);
+        float b = sin((p.x + p.y) * 0.42 + uTime * 1.1) + sin((p.x - p.y) * 0.48 - uTime * 0.6);
+        float c = a * b * 0.25 + 0.5;
+        return pow(clamp(c, 0.0, 1.0), 2.5);
+      }
+      void main() {
+        float k = caustic(vWorld.xz);
+        vec3 col = mix(uBase, uCaustic, k);
+        // fade to base with distance so the far bed sinks into murk
+        col = mix(col, uBase * 0.5, smoothstep(40.0, 180.0, abs(vWorld.z + 180.0)));
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  }), [])
   return (
     <group>
       {/* enclosing water body — seen from inside */}
-      <mesh position={[0, RIVER.bed / 2, -180]}>
+      <mesh position={[0, RIVER.bed / 2, -180]} renderOrder={-2}>
         <boxGeometry args={[RIVER.xMax - RIVER.xMin, -RIVER.bed, 250]} />
-        <meshStandardMaterial
-          color={0x0d4c60} side={THREE.BackSide}
-          emissive={0x0a3d4e} emissiveIntensity={0.8}
-          transparent opacity={0.96} roughness={1}
-        />
+        <shaderMaterial ref={wallRef} args={[wallShader]} />
       </mesh>
-      {/* riverbed */}
-      <mesh position={[0, RIVER.bed + 0.15, -180]} rotation-x={-Math.PI / 2}>
+      {/* riverbed with drifting caustics */}
+      <mesh position={[0, RIVER.bed + 0.15, -180]} rotation-x={-Math.PI / 2} renderOrder={-1}>
         <planeGeometry args={[RIVER.xMax - RIVER.xMin - 2, 248]} />
-        <meshStandardMaterial color={0x39423c} roughness={1} emissive={0x1c2420} emissiveIntensity={0.7} />
+        <shaderMaterial ref={bedRef} args={[bedShader]} />
       </mesh>
     </group>
   )
@@ -1208,7 +1286,9 @@ const terrainH = (() => {
     let h = (vn(x / 150 + 31, z / 150 + 7) * 2 - 1) * 4 + (vn(x / 48 + 11, z / 48 + 3) * 2 - 1) * 2
     const mask = THREE.MathUtils.clamp((Math.min(minDistToTrack(x, z), minDistToAltSurface(x, z)) - 55) / 130, 0, 1)
     h *= mask * mask
-    if (x > RIVER.xMin - 14 && x < RIVER.xMax + 14 && z < RIVER.zMax + 8) h = -3 // river channel
+    // river channel: sink well below the underwater water-box floor (RIVER.bed)
+    // so no grass sheet floats inside the glass tunnel's water volume
+    if (x > RIVER.xMin - 14 && x < RIVER.xMax + 14 && z < RIVER.zMax + 8) h = RIVER.bed - 3
     return h
   }
 })()
@@ -1216,16 +1296,18 @@ const terrainH = (() => {
 /* rolling terrain beyond the flat corridor + scattered rocks and bushes */
 function Terrain({ gDiff, gNor, gRough }) {
   const geo = useMemo(() => {
-    const size = 4200, seg = 100
+    const size = 4200, seg = 240
     const g = new THREE.PlaneGeometry(size, size, seg, seg)
     g.rotateX(-Math.PI / 2)
     const p = g.attributes.position
     // the tunnel/trench corridor is open below grade — sink the terrain sheet
     // there so it can't form a lid across the cutting (the flat ground above
-    // carries the precise holes; this sheet just has to stay out of the way)
+    // carries the precise holes; this sheet just has to stay out of the way).
+    // seg is fine enough (~17.5m/vertex) that a generous sink radius reliably
+    // drops every vertex around the 9m tube instead of leaving a stray corner up.
     const buried = []
-    for (let i = 0; i <= altN; i += 3) if (altPts[i].y < 0.2) buried.push(altPts[i])
-    const R2 = (TUN_HW + 15) ** 2
+    for (let i = 0; i <= altN; i += 2) if (altPts[i].y < 0.2) buried.push(altPts[i])
+    const R2 = (TUN_HW + 30) ** 2
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i), z = p.getZ(i)
       let sunk = false
@@ -1233,7 +1315,7 @@ function Terrain({ gDiff, gNor, gRough }) {
         const dx = x - q.x, dz = z - q.z
         if (dx * dx + dz * dz < R2) { sunk = true; break }
       }
-      p.setY(i, sunk ? -14 : terrainH(x, z) - 0.25)
+      p.setY(i, sunk ? -22 : terrainH(x, z) - 0.25)
     }
     g.computeVertexNormals()
     return g

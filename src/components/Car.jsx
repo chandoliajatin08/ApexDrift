@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import {
   game, keys, pts, N, HW, WHEEL_R, ALT_HW, RACE_LAPS, SECTORS,
-  tangentAt, normalAt, nearestIdx, pushToast, saveGhost,
+  tangentAt, normalAt, nearestIdx, nearestIdxNear, hwAt, bankAt, pushToast, saveGhost,
   altPts, altN, altTangentAt, altNormalAt, altNearest, altSeg, JUNCTION,
 } from '../game/state'
 import { updateAudio, toggleMute } from '../game/audio'
@@ -94,7 +94,7 @@ function Dust() {
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05)
     const g = game
-    if (!g.onTrack && g.kmh > 18 && g.y < 0.6) {
+    if (!g.onTrack && g.kmh > 18 && g.seg === 'ground') {
       sim.acc += dt * Math.min(48, g.kmh * 0.4)
       const sinH = Math.sin(g.heading), cosH = Math.cos(g.heading)
       while (sim.acc >= 1) {
@@ -144,6 +144,7 @@ function Smoke() {
 
 /* rubber laid behind the rear tires while drifting — 600-quad ring buffer */
 const SKID_N = 600
+const SKID_LAT = [-0.85, 0.85] // hoisted: was re-allocated every skid-pair spawn
 const _m4 = new THREE.Matrix4()
 const _q = new THREE.Quaternion()
 const _e = new THREE.Euler()
@@ -183,7 +184,7 @@ function SkidMarks() {
       const sinH = Math.sin(g.heading), cosH = Math.cos(g.heading)
       while (st.current.acc >= 0.045) {
         st.current.acc -= 0.045
-        for (const lat of [-0.85, 0.85]) {
+        for (const lat of SKID_LAT) {
           const i = st.current.next
           st.current.next = (st.current.next + 1) % SKID_N
           _q.setFromEuler(_e.set(0, g.heading, 0))
@@ -215,7 +216,10 @@ function GhostCar() {
     const i = Math.floor(t)
     if (i >= gh.length - 1) { o.visible = false; return }
     const f = t - i, a = gh[i], b = gh[i + 1]
-    o.position.set(a[0] + (b[0] - a[0]) * f, 0, a[1] + (b[1] - a[1]) * f)
+    const gx = a[0] + (b[0] - a[0]) * f, gz = a[1] + (b[1] - a[1]) * f
+    // ride the road surface — Sepang has real elevation (flat maps: y=0 anyway)
+    const gi = nearestIdx(gx, gz)
+    o.position.set(gx, pts[gi.idx].y + 0.02, gz)
     let dh = b[2] - a[2]
     if (dh > Math.PI) dh -= Math.PI * 2
     if (dh < -Math.PI) dh += Math.PI * 2
@@ -247,8 +251,8 @@ export default function Car() {
     game.pos.z - Math.cos(game.heading) * 12,
   ))
   const headRef = useRef()
-  const prevKeys = useRef({ r: false, m: false })
-  const sim = useRef({ wt: 0, prevVf: 0, fov: 62, lastRec: 0, sectors: [0, 0] })
+  const prevKeys = useRef({ r: false, m: false, c: false })
+  const sim = useRef({ wt: 0, prevVf: 0, fov: 62, lastRec: 0, sectors: [0, 0], roll: 0 })
 
   useFrame(({ camera, clock }, delta) => {
     const dt = Math.min(delta, 0.05)
@@ -270,10 +274,13 @@ export default function Car() {
     if (g.nitroOn) g.nitro = Math.max(0, g.nitro - dt / 3)
 
     /* nearest point on both routes — 3D distance so the flyover crossing
-       over the main straight never confuses route detection */
-    const main = nearestIdx(g.pos.x, g.pos.z)
+       over the main straight never confuses route detection. The windowed
+       lookup anchors on last frame's index so Sepang's two near-parallel
+       straights can never steal the car's spline index mid-lap. */
+    const main = nearestIdxNear(g.pos.x, g.pos.z, g.navIdx)
+    g.navIdx = main.idx
     const alt = altNearest(g.pos.x, g.pos.z, g.y)
-    const mainD3 = Math.hypot(main.dist, g.y)
+    const mainD3 = Math.hypot(main.dist, g.y - (pts[main.idx].y || 0))
 
     if (g.route === 'main') {
       const nearA = ringDist(main.idx, JUNCTION.iA) < JUNCTION.win
@@ -301,24 +308,54 @@ export default function Car() {
       g.y += (altPts[idx].y - g.y) * damp(9, dt)
     } else {
       g.seg = 'ground'
-      g.onTrack = main.dist <= HW + 1.4
-      g.y += (0 - g.y) * damp(9, dt)
+      const hwHere = hwAt(idx)
+      // CONTINUOUS road height: project the car onto the local spline segment
+      // and lerp the two sample heights, then add the lateral bank. A stepped
+      // per-sample target + soft damping is exactly what made the car float
+      // over crests and sink into climbs at speed on the real circuit.
+      const a = pts[idx]
+      const nxt = pts[(idx + 1) % N]
+      const prv = pts[(idx - 1 + N) % N]
+      const dxF = nxt.x - a.x, dzF = nxt.z - a.z
+      const tF = ((g.pos.x - a.x) * dxF + (g.pos.z - a.z) * dzF) / (dxF * dxF + dzF * dzF || 1)
+      let yLine
+      if (tF >= 0) yLine = a.y + (nxt.y - a.y) * Math.min(1, tF)
+      else {
+        const dxB = prv.x - a.x, dzB = prv.z - a.z
+        const tB = ((g.pos.x - a.x) * dxB + (g.pos.z - a.z) * dzB) / (dxB * dxB + dzB * dzB || 1)
+        yLine = a.y + (prv.y - a.y) * Math.min(1, Math.max(0, tB))
+      }
+      const nrm = normalAt(idx)
+      const sideNow = (g.pos.x - a.x) * nrm.x + (g.pos.z - a.z) * nrm.z
+      const yRoad = yLine + bankAt(idx) * sideNow
+      // real tracks (per-point width) end at the painted edge; the city keeps
+      // its wider shoulder feel
+      g.onTrack = main.dist <= hwHere + (game.track.hw ? 0.6 : 1.4)
+      // tight follow — the target is continuous so it can be stiff without pops
+      g.y += (yRoad - g.y) * damp(16, dt)
     }
     const underground = g.seg === 'tunnel' || g.seg === 'glass'
 
     /* ---------- longitudinal: engine curve, aero drag, rolling resistance ---------- */
     const topSpeed = g.spec.topKmh / 3.6
+    // the F1's torque curve targets slightly past the display top so it truly
+    // PINS 600 on the straight instead of asymptoting at ~580
+    const vtPhys = topSpeed * (g.spec.f1 ? 1.04 : 1)
     const speedFrac = THREE.MathUtils.clamp(Math.abs(g.vf) / topSpeed, 0, 1)
     const surface = g.onTrack ? 1 : 0.45 // grass = 45% grip
     let accel = 0
     if (throttle) {
       // torque falls off near top speed; nitro +35%
-      accel += g.spec.engine * (1 - Math.pow(Math.max(0, g.vf / topSpeed), 3)) * (g.nitroOn ? 1.35 : 1) * surface
+      accel += g.spec.engine * (1 - Math.pow(Math.max(0, g.vf / vtPhys), 3)) * (g.nitroOn ? 1.35 : 1) * surface
     }
-    accel -= 0.10 * g.spec.engine / (topSpeed * topSpeed) * g.vf * Math.abs(g.vf) // F = -c·v·|v|
+    // aero drag F = -c·v·|v| — the F1 is a slippery low-drag setup so lifting
+    // off bleeds speed SLOWLY (real coast-down feel), not like hitting a wall
+    accel -= (g.spec.f1 ? 0.055 : 0.10) * g.spec.engine / (vtPhys * vtPhys) * g.vf * Math.abs(g.vf)
     accel -= Math.sign(g.vf) * (g.onTrack ? 0.9 : 5.5) * Math.min(1, Math.abs(g.vf)) // rolling + grass drag
+    // engine braking — a gentle drag off-throttle; coasting sheds speed gradually
+    if (!throttle && !brake && g.vf > 0.5) accel -= (g.spec.f1 ? 1.5 : 2.2)
     if (brake) {
-      if (g.vf > 0.5) accel -= g.spec.engine * 1.9 // brakes overpower the engine
+      if (g.vf > 0.5) accel -= g.spec.engine * (g.spec.f1 ? 1.5 : 1.9) // F1 carbon brakes are savage
       else accel -= 10 // reverse
     }
     g.vf += accel * dt
@@ -328,17 +365,21 @@ export default function Car() {
     const aLong = (g.vf - sim.current.prevVf) / dt
     sim.current.prevVf = g.vf
 
-    /* steering — authority falls off as speed rises */
+    /* steering — authority falls off as speed rises (F1 keeps more at speed via aero) */
     g.steer += (steerIn - g.steer) * damp(8, dt)
     const eff = THREE.MathUtils.clamp(g.vf / 10, -1, 1)
-    const steerStrength = (2.4 + hand * 0.9) / (1 + Math.abs(g.vf) * 0.03)
+    const steerFade = g.spec.f1 ? 0.014 : 0.03 // F1 wings keep the front planted at speed
+    const steerStrength = (2.4 + hand * 0.9) / (1 + Math.abs(g.vf) * steerFade)
     g.heading += g.steer * steerStrength * eff * dt * 2.2
 
     /* ---------- lateral: slip-angle grip, downforce, handbrake ---------- */
     const slip = Math.atan2(g.vr, Math.abs(g.vf) + 2)
-    const downforce = 1 + g.spec.df * THREE.MathUtils.clamp((g.kmh - 150) / 150, 0, 1) // +up to 30%
+    // F1 downforce ramps from low speed and dominates — huge cornering grip up high
+    const downforce = g.spec.f1
+      ? 1 + g.spec.df * THREE.MathUtils.clamp((g.kmh - 60) / 180, 0, 1.6)
+      : 1 + g.spec.df * THREE.MathUtils.clamp((g.kmh - 150) / 150, 0, 1)
     let cs = g.spec.cs
-    let maxG = 36 * surface * downforce / (1 + Math.abs(g.vf) * 0.006) // grip fades with speed
+    let maxG = (g.spec.f1 ? 52 : 36) * surface * downforce / (1 + Math.abs(g.vf) * 0.006) // F1 slicks pull more g
     if (hand) { cs *= 0.10; maxG *= 0.4 } // handbrake guts rear grip → the tail steps out
     // yaw outruns the velocity vector → the tail steps toward the OUTSIDE of the
     // turn, so slip velocity carries the opposite sign of the steering input
@@ -385,14 +426,22 @@ export default function Car() {
       }
     }
 
-    /* guardrail collision — slide along the wall instead of leaving the road */
+    /* guardrail collision — slide along the wall instead of leaving the road.
+       Real tracks (per-point width) wall at the barrier just off the painted
+       edge; the city keeps its wider shoulder. */
     g.onCurb = false
     {
       const n = g.route === 'alt' ? altNormalAt(idx) : normalAt(idx)
       const c = g.route === 'alt' ? altPts[idx] : pts[idx]
       const side = (g.pos.x - c.x) * n.x + (g.pos.z - c.z) * n.z
-      const LIM = g.route === 'alt' ? ALT_HW - 0.35 : HW + 1.9
-      if (g.route === 'main') g.onCurb = Math.abs(side) > HW - 0.3 && Math.abs(side) < HW + 1.5
+      const realTrack = !!game.track.hw
+      const hwHere = realTrack ? hwAt(idx) : HW
+      const LIM = g.route === 'alt' ? ALT_HW - 0.35 : hwHere + (realTrack ? 0.9 : 1.9)
+      if (g.route === 'main') {
+        g.onCurb = realTrack
+          ? Math.abs(side) > hwHere - 0.9 && Math.abs(side) < LIM // painted kerb band
+          : Math.abs(side) > HW - 0.3 && Math.abs(side) < HW + 1.5
+      }
       let open = false
       if (g.route === 'main') {
         const dA = ringDist(idx, JUNCTION.iA)
@@ -406,19 +455,31 @@ export default function Car() {
         g.pos.z -= n.z * excess * Math.sign(side)
         g.vr *= 0.35
         g.vf *= 0.965
+        if (excess > 0.3) g.bump = Math.min(1, g.bump + excess * 0.2) // wall thump → camera kick
       }
     }
 
-    /* slope pitch from the route tangent */
+    /* slope pitch + bank roll from the route */
     let targetPitch = 0
+    let targetRoll = 0
     if (g.route === 'alt') {
       const t3 = altTangentAt(idx)
       // with 'YXZ' order, +rotation.x pitches the nose DOWN — negate so climbs lift it
       targetPitch = -Math.asin(THREE.MathUtils.clamp(t3.y, -1, 1))
       const fwd = Math.sign(t3.x * sinH + t3.z * cosH) || 1
       targetPitch *= fwd
+    } else if (game.track.hw) {
+      // real circuit: pitch with the road gradient, roll with the lateral bank
+      const aP = pts[(idx - 1 + N) % N], bP = pts[(idx + 1) % N]
+      const ds = Math.hypot(bP.x - aP.x, bP.z - aP.z) || 1
+      const slope = (bP.y - aP.y) / ds
+      const tng = tangentAt(idx)
+      const fwd = Math.sign(tng.x * sinH + tng.z * cosH) || 1
+      targetPitch = -Math.atan(slope) * fwd
+      targetRoll = -Math.atan(bankAt(idx)) * fwd
     }
     g.pitch += (targetPitch - g.pitch) * damp(6, dt)
+    sim.current.roll += (targetRoll - sim.current.roll) * damp(6, dt)
 
     /* weight transfer — braking dives the nose (+x), acceleration lifts it (-x) */
     const wtTarget = THREE.MathUtils.clamp(-aLong * 0.003, -0.04, 0.05)
@@ -428,7 +489,7 @@ export default function Car() {
     grp.position.set(g.pos.x, g.y, g.pos.z)
     grp.rotation.y = g.heading
     grp.rotation.x = g.pitch + sim.current.wt
-    grp.rotation.z = THREE.MathUtils.clamp(-g.vr * 0.03, -0.09, 0.09)
+    grp.rotation.z = THREE.MathUtils.clamp(-g.vr * 0.03, -0.09, 0.09) + sim.current.roll
 
     /* wheels + suspension bob (guarded — GLB may still be resolving) */
     const car = carRefs.current
@@ -454,7 +515,7 @@ export default function Car() {
       }
     }
 
-    /* wrong-way detection — main circuit runs in increasing-index direction */
+    /* wrong-way detection */
     if (g.raceOn && g.route === 'main' && g.kmh > 20) {
       const tng = tangentAt(idx)
       const along = (sinH * tng.x + cosH * tng.z) * Math.sign(g.vf || 1)
@@ -472,7 +533,9 @@ export default function Car() {
       } else {
         const t = tangentAt(idx)
         g.pos.copy(pts[idx])
+        g.y = pts[idx].y // road height (0 on city, real elevation on Sepang)
         g.heading = Math.atan2(t.x, t.z)
+        g.navIdx = idx
       }
       g.vf = 0; g.vr = 0; g.pitch = 0
       sim.current.wt = 0; sim.current.prevVf = 0
@@ -484,12 +547,12 @@ export default function Car() {
     }
     prevKeys.current.r = !!keys.KeyR
 
-    /* ---------- lap / sector / ghost bookkeeping (main circuit only) ---------- */
+    /* ---------- lap / sector / ghost bookkeeping ---------- */
     if (g.raceOn && g.route === 'main') {
       // ghost recording — phase-correct 10 Hz: snapping the anchor to frame time
       // would stretch every interval by a frame remainder and make replays run fast
       if (now - sim.current.lastRec > 1) sim.current.lastRec = now // resync after lap start / stalls
-      while (now - sim.current.lastRec >= 0.1 && g.ghostRec.length < 2400) {
+      while (now - sim.current.lastRec >= 0.1 && g.ghostRec.length < 3600) {
         sim.current.lastRec += 0.1
         g.ghostRec.push([+g.pos.x.toFixed(2), +g.pos.z.toFixed(2), +g.heading.toFixed(3)])
       }
@@ -536,14 +599,30 @@ export default function Car() {
       g.prevIdx = idx
     }
 
-    /* ---------- chase camera: follow, FOV 55→68, shake, curb rumble ---------- */
-    const back = (underground ? 5.4 : 6.2) + Math.abs(g.vf) * 0.016
-    camTarget.set(
-      g.pos.x - sinH * back,
-      g.y + (underground ? 1.9 : 2.35) + Math.abs(g.vf) * 0.008,
-      g.pos.z - cosH * back,
-    )
-    camPos.current.lerp(camTarget, damp(25, dt))
+    /* ---------- cameras: C cycles BACK · CLOSE BACK · FRONT ---------- */
+    if (keys.KeyC && !prevKeys.current.c) {
+      g.cam = (g.cam + 1) % 3
+      pushToast(['◉ CAMERA — BACK', '◉ CAMERA — CLOSE BACK', '◉ CAMERA — FRONT'][g.cam])
+    }
+    prevKeys.current.c = !!keys.KeyC
+    if (g.cam === 2) {
+      // FRONT: ahead of the car looking back at it — you watch the nose work
+      const ahead = 7.4 + Math.abs(g.vf) * 0.006
+      camTarget.set(g.pos.x + sinH * ahead, g.y + 2.0, g.pos.z + cosH * ahead)
+    } else if (g.cam === 1) {
+      // CLOSE BACK: tight bumper-hugging chase
+      const back = (underground ? 4.2 : 4.5) + Math.abs(g.vf) * 0.009
+      camTarget.set(g.pos.x - sinH * back, g.y + 1.7 + Math.abs(g.vf) * 0.004, g.pos.z - cosH * back)
+    } else {
+      // BACK: the classic chase
+      const back = (underground ? 5.4 : 6.2) + Math.abs(g.vf) * 0.016
+      camTarget.set(
+        g.pos.x - sinH * back,
+        g.y + (underground ? 1.9 : 2.35) + Math.abs(g.vf) * 0.008,
+        g.pos.z - cosH * back,
+      )
+    }
+    camPos.current.lerp(camTarget, damp(g.cam === 1 ? 32 : 25, dt))
     camera.position.copy(camPos.current)
     g.bump = (g.bump || 0) * Math.exp(-3 * dt) // collision impulse decays
     let shake = 0.05 * speedFrac + (!g.onTrack && g.kmh > 20 ? 0.05 : 0) + g.bump * 0.35
@@ -553,16 +632,20 @@ export default function Car() {
       camera.position.x += (Math.sin(now * 37.1) + Math.sin(now * 59.3) * 0.5 + rumble) * shake * 0.5
       camera.position.y += (Math.sin(now * 43.7) + Math.sin(now * 71.9) * 0.5 + rumble) * shake * 0.5
     }
-    camera.lookAt(g.pos.x + sinH * 5, g.y + 1.0, g.pos.z + cosH * 5)
+    if (g.cam === 2) camera.lookAt(g.pos.x - sinH * 2.5, g.y + 0.8, g.pos.z - cosH * 2.5)
+    else camera.lookAt(g.pos.x + sinH * 5, g.y + 1.0, g.pos.z + cosH * 5)
     const fovTarget = 55 + 13 * Math.pow(speedFrac, 1.3) + (g.nitroOn ? 4 : 0)
     sim.current.fov += (fovTarget - sim.current.fov) * damp(6, dt)
     camera.fov = sim.current.fov
     camera.updateProjectionMatrix()
 
-    /* ---------- 8-minute day-night cycle: sun, ambient, fog, windows ---------- */
+    /* ---------- 8-minute day-night cycle: sun, ambient, fog, windows ----------
+       City only. Sepang is a fixed clean midday (plain sky set in App.jsx), so
+       we hold the sun high and never tint its flat-colour fog. */
+    const isCity = game.map === 'city'
     const cyc = (now % 480) / 480
-    const elev = 0.55 + 0.45 * Math.sin(cyc * Math.PI * 2) // 0.1 … 1.0
-    g.night = THREE.MathUtils.clamp((0.45 - elev) / 0.35, 0, 1)
+    const elev = isCity ? 0.55 + 0.45 * Math.sin(cyc * Math.PI * 2) : 0.92
+    g.night = isCity ? THREE.MathUtils.clamp((0.45 - elev) / 0.35, 0, 1) : 0
     const sun = sunRef.current
     if (sun) {
       const az = cyc * Math.PI * 2 + 0.6 // full revolution per cycle — continuous across the wrap
@@ -578,7 +661,7 @@ export default function Car() {
       sun.color.copy(_dayCol)
     }
     if (ambRef.current) ambRef.current.intensity = 0.18 + 0.42 * elev
-    if (scene.fog) scene.fog.color.lerpColors(_fogDay, _fogNight, g.night)
+    if (scene.fog && isCity) scene.fog.color.lerpColors(_fogDay, _fogNight, g.night)
 
     /* headlights matter underground and at night */
     if (headRef.current) {
@@ -604,7 +687,7 @@ export default function Car() {
         color={0xffd9a0}
         intensity={1.9}
         castShadow
-        shadow-mapSize={[2048, 2048]}
+        shadow-mapSize={[1024, 1024]}
         shadow-camera-left={-70}
         shadow-camera-right={70}
         shadow-camera-top={70}

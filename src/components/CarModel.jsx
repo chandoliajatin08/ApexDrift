@@ -22,6 +22,8 @@ const PAINT = {
   bugatti: { color: 0x0a1a4f, two: 0x06122e },
   mclaren: { color: 0xff8000 },
   lambo: { color: 0x2c2f33, accent: 0x00e5ff },
+  mercedes: { color: 0xc7ccd1 },
+  spark: { color: 0xe10600 },
 }
 
 export function makePaint(id) {
@@ -61,7 +63,10 @@ function analyse(root) {
   return { wheels, frontWheels }
 }
 
-/* normalize: 4.6 m long, centered, grounded at y=0, nose along +Z (this game's forward) */
+/* per-model target length (m). F1 single-seaters are longer than road cars. */
+const CAR_LEN = { spark: 5.6 }
+
+/* normalize: to CAR_LEN (default 4.6 m) long, centered, grounded at y=0, nose along +Z */
 function normalise(root, id) {
   root.updateMatrixWorld(true)
   let box = new THREE.Box3().setFromObject(root)
@@ -70,7 +75,7 @@ function normalise(root, id) {
   if (size.x > size.z) { root.rotation.y = Math.PI / 2; root.updateMatrixWorld(true) }
   box = new THREE.Box3().setFromObject(root)
   size = box.getSize(new THREE.Vector3())
-  const s = 4.6 / Math.max(size.z, 0.001)
+  const s = (CAR_LEN[id] || 4.6) / Math.max(size.z, 0.001)
   root.scale.setScalar(s)
   root.updateMatrixWorld(true)
 
@@ -274,7 +279,7 @@ function probe(id) {
 
 /* warm the cache for every car that exists, so picking one swaps in instantly */
 if (typeof window !== 'undefined') {
-  for (const id of ['bugatti', 'mclaren', 'lambo']) {
+  for (const id of ['bugatti', 'mclaren', 'lambo', 'mercedes', 'spark']) {
     probe(id).then((ok) => { if (ok) useGLTF.preload(`/assets/cars/${id}.glb`, true) })
   }
 }

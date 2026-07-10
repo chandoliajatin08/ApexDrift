@@ -4,6 +4,7 @@ import { Canvas } from '@react-three/fiber'
 import { Environment, useProgress } from '@react-three/drei'
 import { motion, AnimatePresence } from 'framer-motion'
 import Track from './components/Track'
+import SepangWorld from './components/SepangWorld'
 import Car from './components/Car'
 import HUD from './components/HUD'
 import Effects from './components/Effects'
@@ -42,6 +43,7 @@ function Loader({ onDone }) {
 
 export default function App() {
   const [ready, setReady] = useState(false)
+  const [mapId, setMapId] = useState('city') // active world; swapped by the map picker
   useEffect(() => initInput(), [])
 
   return (
@@ -49,7 +51,7 @@ export default function App() {
       <Canvas
         shadows
         dpr={1}
-        camera={{ fov: 62, near: 0.5, far: 2500, position: [0, 5, -250] }}
+        camera={{ fov: 62, near: 0.5, far: 4000, position: [0, 5, -250] }}
         gl={{
           antialias: false, // SMAA in the composer handles AA
           powerPreference: 'high-performance',
@@ -57,16 +59,31 @@ export default function App() {
           toneMappingExposure: 1.1,
         }}
       >
-        {/* distance fog — color animated by the day-night cycle in Car.jsx */}
-        <fog attach="fog" args={['#d8b48f', 450, 1400]} />
         <Suspense fallback={null}>
-          <Environment files="/assets/venice_sunset_1k.hdr" background />
-          <Track />
+          {/* ONE world mounted at a time — never both (RAM-safety on low-end GPUs) */}
+          {mapId === 'sepang' ? (
+            <>
+              {/* plain sky — no photographic HDR backdrop, no sun disc. The HDR
+                  is still loaded (no `background`) so car paint keeps its
+                  reflections, but the sky is a clean flat colour. */}
+              <color attach="background" args={['#9fc4e0']} />
+              <fog attach="fog" args={['#9fc4e0', 900, 2600]} />
+              <Environment files="/assets/venice_sunset_1k.hdr" />
+              <SepangWorld />
+            </>
+          ) : (
+            <>
+              {/* distance fog — color animated by the day-night cycle in Car.jsx */}
+              <fog attach="fog" args={['#d8b48f', 450, 1400]} />
+              <Environment files="/assets/venice_sunset_1k.hdr" background />
+              <Track />
+            </>
+          )}
           <Car />
           <Effects />
         </Suspense>
       </Canvas>
-      <HUD ready={ready} />
+      <HUD ready={ready} onPickMap={setMapId} />
       <Loader onDone={() => setReady(true)} />
     </>
   )
