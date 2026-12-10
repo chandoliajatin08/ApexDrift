@@ -287,7 +287,7 @@ export const game = {
   count: -1, // countdown step (drives the 3D start lights): 0,1,2 red · 3 GO · -1 idle
   started: false, raceOn: false, raceOver: false,
   muted: false, wrongWay: false, wrongTime: 0,
-  lap: 1, lapStart: 0, passedHalf: false, prevIdx: 0, lapDirty: false,
+  lap: 1, lapStart: 0, raceStart: 0, cp: 0, prevIdx: 0, lapDirty: false,
   lastLap: null, lapTimes: [], totalTime: 0,
   best: ls ? Number(ls.getItem('apex-best')) || null : null,
   toast: null, toastId: 0,
@@ -304,6 +304,7 @@ export const game = {
   bestSectors: lsJSON('apex-sectors'), // cumulative [t1, t2] ms of the best lap
   sectorFlash: null, // { delta, id }
   ai: [], // {x, z} written by traffic, read by minimap
+  rivals: [], rivalProfile: null, // race opponents, built by setupRace() in race.js
   night: 0, // 0 day … 1 night, from the 8-minute cycle
   bump: 0, // collision camera-shake impulse, decays in Car
   ghost: lsJSON('apex-ghost'), // best-lap [x, z, heading] @10 Hz
@@ -329,7 +330,7 @@ export function resetRace() {
   g.navIdx = s0
   g.count = -1
   g.vf = 0; g.vr = 0; g.steer = 0; g.pitch = 0
-  g.route = 'main'; g.seg = 'ground'; g.prevIdx = s0; g.passedHalf = false; g.lapDirty = false
+  g.route = 'main'; g.seg = 'ground'; g.prevIdx = s0; g.cp = 0; g.lapDirty = false
   g.lap = 1; g.lapTimes = []; g.totalTime = 0; g.lastLap = null
   g.started = false; g.raceOn = false; g.raceOver = false
   g.nitro = 1; g.nitroOn = false

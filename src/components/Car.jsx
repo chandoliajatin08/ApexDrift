@@ -7,6 +7,7 @@ import {
   altPts, altN, altTangentAt, altNormalAt, altNearest, altSeg, JUNCTION,
 } from '../game/state'
 import { updateAudio, toggleMute } from '../game/audio'
+import { updateCheckpoint, allCheckpoints } from '../game/race'
 import CarModel, { ProceduralCar } from './CarModel'
 
 const fmt = (ms) => {
@@ -567,12 +568,17 @@ export default function Car() {
           }
         }
       }
-      if (idx > N * 0.45 && idx < N * 0.55) g.passedHalf = true
-      if (g.passedHalf && g.prevIdx > N * 0.9 && idx < N * 0.1) {
+      updateCheckpoint(g, idx)
+      const crossedLine = g.prevIdx > N * 0.9 && idx < N * 0.1
+      // crossing with gates missing (cut, or leaving the grid) doesn't count
+      if (crossedLine && !allCheckpoints(g) && g.cp > 0) {
+        pushToast(`⚠ MISSED CHECKPOINT ${g.cp + 1}`)
+      }
+      if (crossedLine && allCheckpoints(g)) {
         const t = performance.now() - g.lapStart
         g.lapStart = performance.now()
         g.lap += 1
-        g.passedHalf = false
+        g.cp = 0
         g.sector = 0
         g.lastLap = t
         g.lapTimes.push(t)
