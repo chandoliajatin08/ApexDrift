@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
+import { prepare, newDrivetrain } from '../game/physics'
 import { game, pts, N, CARS, MAPS, altPts, altN, RACE_LAPS, resetRace, setActiveMap } from '../game/state'
 import { initAudio } from '../game/audio'
 
@@ -145,15 +146,26 @@ function Gauge() {
       gg.font = '600 12px Segoe UI, system-ui'
       gg.fillStyle = 'rgba(255,255,255,.65)'
       gg.fillText(`km/h — top ${top}`, cx, cy + 14)
-      // 7 gears from speed bands
-      const bands = [0.08, 0.17, 0.28, 0.41, 0.56, 0.74]
-      const gear = kmh < 2 ? 'N' : String(1 + bands.filter((b) => frac > b).length)
+      // gear + tachometer from the real drivetrain
+      const c = game.car
+      const redline = prepare(game.spec).redline
+      const rf = Math.min(1, c.rpm / redline)
+      const gear = c.gear === -1 ? 'R' : String(c.gear)
+      gg.lineWidth = 4
+      gg.beginPath(); gg.arc(cx, cy, R - 14, a0, a1)
+      gg.strokeStyle = 'rgba(255,255,255,.08)'; gg.stroke()
+      gg.beginPath(); gg.arc(cx, cy, R - 14, a0 + Math.PI * 0.9, a1)
+      gg.strokeStyle = 'rgba(244,63,94,.45)'; gg.stroke() // redline zone
+      gg.beginPath(); gg.arc(cx, cy, R - 14, a0, a0 + Math.PI * rf)
+      gg.strokeStyle = rf > 0.9 ? '#f43f5e' : '#fbbf24'; gg.stroke()
       gg.font = '800 22px Segoe UI, system-ui'
-      gg.fillStyle = '#7cf9a8'
+      gg.fillStyle = c.shift > 0 ? '#fbbf24' : '#7cf9a8'
       gg.fillText(gear, cx + R - 12, cy - 34)
       gg.font = '600 9px Segoe UI, system-ui'
       gg.fillStyle = 'rgba(255,255,255,.5)'
-      gg.fillText('GEAR', cx + R - 12, cy - 20)
+      gg.fillText(c.auto ? 'AUTO' : 'MAN', cx + R - 12, cy - 20)
+      gg.textAlign = 'center'
+      gg.fillText(`${Math.round(c.rpm / 100) * 100} RPM${c.tc ? '' : ' · TC OFF'}`, cx, cy - 50)
       const step = top / 5
       for (let k = 0; k <= top; k += step) {
         const a = a0 + (a1 - a0) * (k / top)
@@ -364,7 +376,7 @@ export default function HUD({ ready, onPickMap }) {
       </motion.div>
 
       <motion.div className="card help" initial={{ y: 30, opacity: 0 }} animate={{ y: 0, opacity: 0.8 }} transition={{ ...spring, delay: 0.35 }}>
-        W/↑ throttle · S/↓ brake · A/D steer · SPACE drift · N nitro · C camera · R reset · M {game.muted ? 'unmute 🔇' : 'mute 🔊'}
+        W/S gas·brake · A/D steer · SPACE handbrake · N nitro · E/Q shift · G auto · T TC · C cam · R reset · M {game.muted ? 'unmute 🔇' : 'mute 🔊'}
       </motion.div>
 
       {game.wrongWay && <div className="wrongway">⚠ WRONG WAY</div>}
@@ -383,7 +395,7 @@ export default function HUD({ ready, onPickMap }) {
         {ready && mapPicked && !chosen && (
           <CarSelect
             key="select"
-            onPick={(c) => { game.spec = c; setChosen(true); initAudio() }}
+            onPick={(c) => { game.spec = c; game.car = newDrivetrain(c); setChosen(true); initAudio() }}
           />
         )}
       </AnimatePresence>
