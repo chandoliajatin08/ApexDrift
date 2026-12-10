@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import Track from './components/Track'
 import SepangWorld from './components/SepangWorld'
 import Car from './components/Car'
+import Rivals from './components/Rivals'
 import HUD from './components/HUD'
 import Effects from './components/Effects'
 import { initInput } from './game/state'
@@ -80,6 +81,7 @@ export default function App() {
             </>
           )}
           <Car />
+          <Rivals />
           <Effects />
         </Suspense>
       </Canvas>

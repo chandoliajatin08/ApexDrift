@@ -57,6 +57,16 @@ canvas { display: block; }
 .summaryCard .time { font-size: 16px; font-variant-numeric: tabular-nums; }
 .summaryCard .time b { display: inline-block; width: 74px; font-weight: 600; opacity: .7; }
 .summaryCard .time.total { border-top: 1px solid var(--edge); margin-top: 8px; padding-top: 8px; font-weight: 700; }
+.hud .pos { font-size: 18px; font-weight: 800; color: #ffe95e; letter-spacing: .5px; }
+.summaryCard .finishPos { font-size: 22px; font-weight: 900; color: #ffe95e; letter-spacing: 2px; margin-bottom: 6px; }
+.summaryCard .standings { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--edge); }
+.summaryCard .standings .time { display: flex; align-items: center; gap: 8px; }
+.summaryCard .standings .time b { width: 34px; }
+.summaryCard .standings .swatch { width: 10px; height: 10px; border-radius: 3px; }
+.summaryCard .standings .who { flex: 1; min-width: 130px; }
+.summaryCard .standings .res { opacity: .85; }
+.summaryCard .standings .you { color: #7cf9a8; font-weight: 800; }
 .summaryCard button { margin-top: 18px; padding: 12px 0; font: 800 16px 'Segoe UI', system-ui;
   letter-spacing: 3px; color: #0b0e14; background: linear-gradient(90deg, #7cf9a8, #22d3ee);
   border: none; border-radius: 12px; cursor: pointer; }
