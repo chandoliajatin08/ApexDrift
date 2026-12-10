@@ -7,6 +7,7 @@ import {
   altPts, altN, altTangentAt, altNormalAt, altNearest, altSeg, JUNCTION,
 } from '../game/state'
 import { updateAudio, toggleMute } from '../game/audio'
+import { stepVehicle, newDrivetrain, prepare } from '../game/physics'
 import CarModel, { ProceduralCar } from './CarModel'
 
 const fmt = (ms) => {
@@ -251,8 +252,8 @@ export default function Car() {
     game.pos.z - Math.cos(game.heading) * 12,
   ))
   const headRef = useRef()
-  const prevKeys = useRef({ r: false, m: false, c: false })
-  const sim = useRef({ wt: 0, prevVf: 0, fov: 62, lastRec: 0, sectors: [0, 0], roll: 0 })
+  const prevKeys = useRef({ r: false, m: false, c: false, g: false, t: false, e: false, q: false })
+  const sim = useRef({ wt: 0, fov: 62, lastRec: 0, sectors: [0, 0], roll: 0 })
 
   useFrame(({ camera, clock }, delta) => {
     const dt = Math.min(delta, 0.05)
@@ -336,61 +337,23 @@ export default function Car() {
     }
     const underground = g.seg === 'tunnel' || g.seg === 'glass'
 
-    /* ---------- longitudinal: engine curve, aero drag, rolling resistance ---------- */
+    /* ---------- vehicle dynamics: tires, weight transfer, engine, gearbox ---------- */
     const topSpeed = g.spec.topKmh / 3.6
-    // the F1's torque curve targets slightly past the display top so it truly
-    // PINS 600 on the straight instead of asymptoting at ~580
-    const vtPhys = topSpeed * (g.spec.f1 ? 1.04 : 1)
     const speedFrac = THREE.MathUtils.clamp(Math.abs(g.vf) / topSpeed, 0, 1)
-    const surface = g.onTrack ? 1 : 0.45 // grass = 45% grip
-    let accel = 0
-    if (throttle) {
-      // torque falls off near top speed; nitro +35%
-      accel += g.spec.engine * (1 - Math.pow(Math.max(0, g.vf / vtPhys), 3)) * (g.nitroOn ? 1.35 : 1) * surface
-    }
-    // aero drag F = -c·v·|v| — the F1 is a slippery low-drag setup so lifting
-    // off bleeds speed SLOWLY (real coast-down feel), not like hitting a wall
-    accel -= (g.spec.f1 ? 0.055 : 0.10) * g.spec.engine / (vtPhys * vtPhys) * g.vf * Math.abs(g.vf)
-    accel -= Math.sign(g.vf) * (g.onTrack ? 0.9 : 5.5) * Math.min(1, Math.abs(g.vf)) // rolling + grass drag
-    // engine braking — a gentle drag off-throttle; coasting sheds speed gradually
-    if (!throttle && !brake && g.vf > 0.5) accel -= (g.spec.f1 ? 1.5 : 2.2)
-    if (brake) {
-      if (g.vf > 0.5) accel -= g.spec.engine * (g.spec.f1 ? 1.5 : 1.9) // F1 carbon brakes are savage
-      else accel -= 10 // reverse
-    }
-    g.vf += accel * dt
-    g.vf = Math.max(-12, g.vf)
-    const vCap = topSpeed * (g.nitroOn ? 1.06 : 1.005)
-    if (g.vf > vCap) g.vf = Math.max(vCap, g.vf - 9 * dt) // bleed nitro overspeed, don't snap
-    const aLong = (g.vf - sim.current.prevVf) / dt
-    sim.current.prevVf = g.vf
+    const c = g.car
+    if (keys.KeyG && !prevKeys.current.g) { c.auto = !c.auto; pushToast(c.auto ? 'GEARBOX — AUTO' : 'GEARBOX — MANUAL (E up · Q down)') }
+    if (keys.KeyT && !prevKeys.current.t) { c.tc = !c.tc; pushToast(c.tc ? 'TRACTION CONTROL ON' : 'TRACTION CONTROL OFF') }
+    const up = !!keys.KeyE && !prevKeys.current.e
+    const down = !!keys.KeyQ && !prevKeys.current.q
+    if ((up || down) && c.auto) { c.auto = false; pushToast('GEARBOX — MANUAL') }
+    prevKeys.current.g = !!keys.KeyG; prevKeys.current.t = !!keys.KeyT
+    prevKeys.current.e = !!keys.KeyE; prevKeys.current.q = !!keys.KeyQ
 
-    /* steering — authority falls off as speed rises (F1 keeps more at speed via aero) */
     g.steer += (steerIn - g.steer) * damp(8, dt)
-    const eff = THREE.MathUtils.clamp(g.vf / 10, -1, 1)
-    const steerFade = g.spec.f1 ? 0.014 : 0.03 // F1 wings keep the front planted at speed
-    const steerStrength = (2.4 + hand * 0.9) / (1 + Math.abs(g.vf) * steerFade)
-    g.heading += g.steer * steerStrength * eff * dt * 2.2
-
-    /* ---------- lateral: slip-angle grip, downforce, handbrake ---------- */
-    const slip = Math.atan2(g.vr, Math.abs(g.vf) + 2)
-    // F1 downforce ramps from low speed and dominates — huge cornering grip up high
-    const downforce = g.spec.f1
-      ? 1 + g.spec.df * THREE.MathUtils.clamp((g.kmh - 60) / 180, 0, 1.6)
-      : 1 + g.spec.df * THREE.MathUtils.clamp((g.kmh - 150) / 150, 0, 1)
-    let cs = g.spec.cs
-    let maxG = (g.spec.f1 ? 52 : 36) * surface * downforce / (1 + Math.abs(g.vf) * 0.006) // F1 slicks pull more g
-    if (hand) { cs *= 0.10; maxG *= 0.4 } // handbrake guts rear grip → the tail steps out
-    // yaw outruns the velocity vector → the tail steps toward the OUTSIDE of the
-    // turn, so slip velocity carries the opposite sign of the steering input
-    g.vr -= g.steer * g.vf * (0.5 + hand * 0.4) * dt
-    if (throttle && !hand) {
-      // power-on oversteer at corner-exit speeds
-      const band = THREE.MathUtils.clamp(g.vf / 18, 0, 1) * THREE.MathUtils.clamp(1 - (g.vf - 40) / 45, 0, 1)
-      g.vr -= g.steer * band * (g.spec.engine / 34) * 4.2 * dt
-    }
-    const latA = THREE.MathUtils.clamp(slip * cs, -maxG, maxG)
-    g.vr -= Math.sign(g.vr || 1) * Math.min(Math.abs(latA) * dt, Math.abs(g.vr))
+    g.heading += stepVehicle(g, {
+      throttle, brake, steer: g.steer, hand, nitro: g.nitroOn, up, down,
+    }, g.spec, { surface: g.onTrack ? 1 : 0.5, offroad: !g.onTrack, pitch: g.pitch }, dt)
+    const slip = Math.atan2(g.vr, Math.abs(g.vf) + 2) // body slip, for drift scoring
 
     const sinH = Math.sin(g.heading)
     const cosH = Math.cos(g.heading)
@@ -455,6 +418,7 @@ export default function Car() {
         g.pos.z -= n.z * excess * Math.sign(side)
         g.vr *= 0.35
         g.vf *= 0.965
+        g.car.r *= 0.5 // the wall kills most of the spin
         if (excess > 0.3) g.bump = Math.min(1, g.bump + excess * 0.2) // wall thump → camera kick
       }
     }
@@ -481,15 +445,16 @@ export default function Car() {
     g.pitch += (targetPitch - g.pitch) * damp(6, dt)
     sim.current.roll += (targetRoll - sim.current.roll) * damp(6, dt)
 
-    /* weight transfer — braking dives the nose (+x), acceleration lifts it (-x) */
-    const wtTarget = THREE.MathUtils.clamp(-aLong * 0.003, -0.04, 0.05)
-    sim.current.wt += (wtTarget - sim.current.wt) * damp(5, dt)
+    /* body pitch/roll from the model's own load transfer — braking dives the
+       nose (+x), acceleration squats it (-x), cornering rolls it outward */
+    const wtTarget = THREE.MathUtils.clamp(-c.ax * 0.0028, -0.04, 0.05)
+    sim.current.wt += (wtTarget - sim.current.wt) * damp(10, dt)
 
     const grp = group.current
     grp.position.set(g.pos.x, g.y, g.pos.z)
     grp.rotation.y = g.heading
     grp.rotation.x = g.pitch + sim.current.wt
-    grp.rotation.z = THREE.MathUtils.clamp(-g.vr * 0.03, -0.09, 0.09) + sim.current.roll
+    grp.rotation.z = THREE.MathUtils.clamp(c.ay * (g.spec.f1 ? 0.0015 : 0.004), -0.07, 0.07) + sim.current.roll
 
     /* wheels + suspension bob (guarded — GLB may still be resolving) */
     const car = carRefs.current
@@ -538,7 +503,8 @@ export default function Car() {
         g.navIdx = idx
       }
       g.vf = 0; g.vr = 0; g.pitch = 0
-      sim.current.wt = 0; sim.current.prevVf = 0
+      g.car = newDrivetrain(g.spec)
+      sim.current.wt = 0
       camPos.current.set(
         g.pos.x - Math.sin(g.heading) * 6.2,
         g.y + 2.35,
@@ -671,10 +637,10 @@ export default function Car() {
 
     /* engine / wind / screech / tunnel audio */
     updateAudio({
+      rpm: c.rpm / prepare(g.spec).redline,
       kmh: g.kmh,
-      topKmh: g.spec.topKmh,
-      throttle,
-      screech: g.drift.active || (!!hand && Math.abs(g.vr) > 2.5 && g.kmh > 30),
+      throttle: c.shift > 0 ? 0 : throttle,
+      screech: g.drift.active || (c.spin > 0 && g.kmh > 15) || (!!hand && Math.abs(g.vr) > 2.5 && g.kmh > 30),
       tunnel: underground,
     })
   })

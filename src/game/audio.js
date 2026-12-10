@@ -77,15 +77,15 @@ export function toggleMute() {
   if (ctx && nodes) nodes.master.gain.setTargetAtTime(game.muted ? 0 : 1, ctx.currentTime, 0.05)
 }
 
-export function updateAudio({ kmh, topKmh, throttle, screech, tunnel }) {
+export function updateAudio({ rpm, kmh, throttle, screech, tunnel }) {
   if (!ctx || !nodes || ctx.state !== 'running') return
   const t = ctx.currentTime
-  const f = Math.min(1, kmh / topKmh)
+  const f = Math.min(1, rpm) // engine rpm / redline — drops audibly on every upshift
 
-  // engine pitch tracks speed, lifts under throttle; volume idles low and swells with load
-  const freq = 55 + f * 290 + throttle * 26
-  nodes.osc1.frequency.setTargetAtTime(freq, t, 0.06)
-  nodes.osc2.frequency.setTargetAtTime(freq * 0.5, t, 0.06)
+  // engine pitch tracks rpm, lifts under load; volume idles low and swells with load
+  const freq = 45 + f * 300 + throttle * 20
+  nodes.osc1.frequency.setTargetAtTime(freq, t, 0.03)
+  nodes.osc2.frequency.setTargetAtTime(freq * 0.5, t, 0.03)
   nodes.engFilter.frequency.setTargetAtTime(900 + f * 1600 + throttle * 900, t, 0.1)
   nodes.engGain.gain.setTargetAtTime(game.started ? 0.05 + f * 0.05 + throttle * 0.05 : 0, t, 0.1)
 

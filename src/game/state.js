@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { SEPANG_TRACK } from './maps/sepangTrack.data'
+import { newDrivetrain } from './physics'
 
 /* ---------- constants ---------- */
 /* HW, N, SECTORS, ALT_HW and the spline arrays below are the ACTIVE track's
@@ -10,37 +11,9 @@ export let N = 900                 // samples along the loop
 export const WHEEL_R = 0.34
 const SCALE = 2.4                  // world scale — ~2.8 km lap
 
-/* ---------- selectable cars ---------- */
-/* engine: peak accel m/s² · cs: cornering stiffness · df: max downforce grip bonus */
-export const CARS = [
-  {
-    id: 'lambo', name: 'Lambo Terzo', trim: 'Grigio Telesto',
-    color: 0x2c2f33, topKmh: 250, engine: 34, cs: 300, df: 0.18,
-    blurb: 'Balanced grip, easy to drift',
-  },
-  {
-    id: 'mclaren', name: 'McLaren P1', trim: 'Papaya Orange',
-    color: 0xff8000, topKmh: 300, engine: 41, cs: 330, df: 0.22,
-    blurb: 'Faster straights, sharper steering',
-  },
-  {
-    id: 'bugatti', name: 'Bugatti Veyron', trim: 'Bleu Royal',
-    color: 0x0a1a4f, topKmh: 400, engine: 55, cs: 290, df: 0.3,
-    blurb: 'Monster speed — brake early!',
-  },
-  {
-    id: 'mercedes', name: 'Mercedes Biome', trim: 'Silver Arrow',
-    color: 0xc7ccd1, topKmh: 350, engine: 48, cs: 372, df: 0.28,
-    blurb: 'Silky-smooth handling — glued to the line',
-  },
-  {
-    id: 'spark', name: 'Spark SRT05e', trim: 'Formula GP',
-    color: 0xe10600, topKmh: 600, engine: 78, cs: 480, df: 0.7,
-    f1: true,            // open-wheel: quick steer, savage brakes, aero grip, slow coast-down
-    maps: ['sepang'],    // built for the Sepang circuit — only selectable there
-    blurb: 'F1 — 600 km/h, huge downforce & braking. Sepang only.',
-  },
-]
+/* ---------- selectable cars (specs live in cars.js) ---------- */
+import { CARS } from './cars'
+export { CARS }
 
 export const RACE_LAPS = 3
 export let SECTORS = [300, 600] // sector boundaries in spline indices (finish = 3rd); per-map
@@ -292,6 +265,7 @@ export const game = {
   best: ls ? Number(ls.getItem('apex-best')) || null : null,
   toast: null, toastId: 0,
   spec: CARS[0],
+  car: newDrivetrain(CARS[0]), // gear, rpm, yaw rate, load transfer — see physics.js
   map: 'city', track: cityTrack, // active map/track, swapped by setActiveMap()
   /* realism-pass state */
   nitro: 1, nitroOn: false,
@@ -329,6 +303,7 @@ export function resetRace() {
   g.navIdx = s0
   g.count = -1
   g.vf = 0; g.vr = 0; g.steer = 0; g.pitch = 0
+  g.car = newDrivetrain(g.spec)
   g.route = 'main'; g.seg = 'ground'; g.prevIdx = s0; g.passedHalf = false; g.lapDirty = false
   g.lap = 1; g.lapTimes = []; g.totalTime = 0; g.lastLap = null
   g.started = false; g.raceOn = false; g.raceOver = false
