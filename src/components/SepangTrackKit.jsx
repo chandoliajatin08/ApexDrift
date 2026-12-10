@@ -8,6 +8,7 @@ import { useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { useFrame } from '@react-three/fiber'
 import { SEPANG_TRACK } from '../game/maps/sepangTrack.data'
+import { SEPANG_WALLS } from '../game/maps/sepangWalls.data'
 import { game } from '../game/state'
 
 const T = SEPANG_TRACK
@@ -57,6 +58,9 @@ function Barriers() {
       const nx = -tz, nz = tx
       const segLen = 5.5 // ~sample spacing with a little overlap
       for (const side of [1, -1]) {
+        // the GLB already has a wall here (pit wall etc.) — a kit barrier would
+        // stack inside/in front of it, so let the model's wall stand alone
+        if ((side > 0 ? SEPANG_WALLS.pos : SEPANG_WALLS.neg)[i]) continue
         const off = HWs[i] + BARRIER_OFF
         const x = P[i][0] + nx * off * side
         const z = P[i][2] + nz * off * side
@@ -70,6 +74,7 @@ function Barriers() {
         k++
       }
     }
+    m.count = k
     m.instanceMatrix.needsUpdate = true
     if (m.instanceColor) m.instanceColor.needsUpdate = true
   })
