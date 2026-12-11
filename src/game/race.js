@@ -7,6 +7,7 @@
  * ACTIVE track via state.js live bindings, so it works on every map.
  */
 import { game, pts, N, RACE_LAPS, CARS, tangentAt, normalAt, hwAt, bankAt } from './state'
+import { prepare, GRAV } from './physics'
 
 /* ---------- checkpoints ---------- */
 /* CP_COUNT gates split the lap evenly; gate k (1..CP_COUNT-1) sits at
@@ -57,17 +58,26 @@ export function standings() {
 
 /* ---------- speed profile (the rivals' "racing brain") ---------- */
 /* per-sample max speed from curvature, then backward (braking) and forward
-   (traction) passes around the closed loop. Plain kinematics: v² = v0² + 2aL. */
+   (traction) passes around the closed loop. Grip, braking and drive come from
+   the SAME car spec the player's physics uses (game/physics.js prepare), so a
+   rival Bugatti brakes like a heavy Bugatti and an F1 rival corners on its
+   downforce. Plain kinematics: v² = v0² + 2aL. */
+const RHO = 1.225
 function buildProfile(spec) {
+  const p = prepare(spec)
   const segLen = new Float32Array(N)
   for (let i = 0; i < N; i++) {
     const a = pts[i], b = pts[(i + 1) % N]
     segLen[i] = Math.hypot(b.x - a.x, b.z - a.z) || 1
   }
-  const vTop = spec.topKmh / 3.6
-  const aLat = 9.81 * (1.25 + 2 * spec.df)      // cornering grip, more with downforce
-  const aBrake = 9.81 * (1.0 + 1.6 * spec.df)
-  const aAcc = spec.engine * 0.42                // net drive after drag/losses
+  const vTop = p.topKmh / 3.6
+  const aero = 0.5 * RHO * p.clA / p.m          // downforce per m/s² of v², as extra g·mu
+  const latK = 0.92 * p.mu * GRAV               // grip with a small safety margin
+  const driven = p.drive === 'awd' ? 1 : 1 - p.wf
+  const P = p.peakKw * 1000 * p.eta
+  const aBrakeAt = (v) => Math.min(p.brakeG * GRAV, 0.95 * (latK + p.mu * aero * v * v))
+  const aAccAt = (v) => Math.max(0.3, Math.min(p.mu * GRAV * driven, P / (p.m * Math.max(v, 5)))
+    - 0.5 * RHO * p.cdA * v * v / p.m)
   const v = new Float32Array(N)
   const K = 4 // circumradius over ±K samples smooths extraction noise
   for (let i = 0; i < N; i++) {
@@ -76,19 +86,21 @@ function buildProfile(spec) {
     const cx = p2.x - p0.x, cz = p2.z - p0.z
     const cross = Math.abs(ax * bz - az * bx)
     const R = cross < 1e-6 ? 1e6 : (Math.hypot(ax, az) * Math.hypot(bx, bz) * Math.hypot(cx, cz)) / (2 * cross)
-    v[i] = Math.min(vTop, Math.sqrt(aLat * R))
+    // v² = R·(latK + mu·aero·v²)  →  solve for v²; downforce cars may be flat out
+    const den = 1 - R * p.mu * aero
+    v[i] = den <= 0 ? vTop : Math.min(vTop, Math.sqrt((R * latK) / den))
   }
   for (let pass = 0; pass < 2; pass++) { // two laps of each pass settle the wrap
     for (let k = 2 * N - 1; k >= 0; k--) {
       const i = k % N, j = (i + 1) % N
-      v[i] = Math.min(v[i], Math.sqrt(v[j] * v[j] + 2 * aBrake * segLen[i]))
+      v[i] = Math.min(v[i], Math.sqrt(v[j] * v[j] + 2 * aBrakeAt(v[j]) * segLen[i]))
     }
     for (let k = 0; k < 2 * N; k++) {
       const i = k % N, j = (i + 1) % N
-      v[j] = Math.min(v[j], Math.sqrt(v[i] * v[i] + 2 * aAcc * segLen[i]))
+      v[j] = Math.min(v[j], Math.sqrt(v[i] * v[i] + 2 * aAccAt(v[i]) * segLen[i]))
     }
   }
-  return { v, segLen, aAcc, aBrake }
+  return { v, segLen, aAccAt, aBrakeAt }
 }
 
 /* ---------- grid + rivals ---------- */
@@ -127,19 +139,21 @@ export function poseAt(d, lane, out) {
    grid. Rivals take slots 0..RIVAL_COUNT-1, the player starts from the back. */
 export function setupRace() {
   const g = game
-  const prof = buildProfile(g.spec)
+  const profiles = {}
   g.rivals = Array.from({ length: RIVAL_COUNT }, (_, k) => {
     const s = gridSlot(k)
     const look = CARS.find((c) => c.id === RIVAL_LOOKS[k])
+    // every rival drives its OWN car's physics envelope
+    const prof = profiles[look.id] ??= buildProfile(look)
     // spread rivals over distinct racing lanes so they never sit inside each other
     const lane = ((k % 5) - 2) * Math.min(1.6, (g.track.HW || 7) * 0.2)
     return {
       name: RIVAL_NAMES[k], color: look.color, model: look.id,
       d: s.d, lane: s.lane, gridLane: s.lane, raceLane: lane, v: 0,
-      skill: SKILL[k], finish: null, x: 0, z: 0, y: 0, heading: 0,
+      skill: SKILL[k], finish: null, x: 0, z: 0, y: 0, heading: 0, prof,
     }
   })
-  g.rivalProfile = prof
+  g.rivalProfile = true
   for (const r of g.rivals) poseAt(r.d, r.lane, r)
 
   // player into the last slot
@@ -154,15 +168,15 @@ export function setupRace() {
 /* advance every rival one frame. Called from <Rivals/> */
 export function stepRivals(dt) {
   const g = game
-  const prof = g.rivalProfile
-  if (!prof || !g.started) return
+  if (!g.rivalProfile || !g.started) return
   const finishAt = RACE_LAPS * N
   const now = performance.now() - g.raceStart
   for (const r of g.rivals) {
+    const prof = r.prof
     const i = ((Math.floor(r.d) % N) + N) % N
     const done = r.finish != null
     const target = prof.v[i] * r.skill * (done ? 0.45 : 1) // cool-down lap after the flag
-    r.v = r.v < target ? Math.min(target, r.v + prof.aAcc * r.skill * dt) : Math.max(target, r.v - prof.aBrake * dt)
+    r.v = r.v < target ? Math.min(target, r.v + prof.aAccAt(r.v) * r.skill * dt) : Math.max(target, r.v - prof.aBrakeAt(r.v) * dt)
     r.d += (r.v * dt) / prof.segLen[i]
     // ease from the grid lane onto the racing lane over the first ~150 m
     r.lane += (r.raceLane - r.lane) * Math.min(1, dt * 0.4)

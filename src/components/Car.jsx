@@ -2,8 +2,8 @@ import { useMemo, useRef, useEffect, useState } from 'react'
 import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import {
-  game, keys, pts, N, HW, WHEEL_R, ALT_HW, RACE_LAPS, SECTORS,
-  tangentAt, normalAt, nearestIdx, nearestIdxNear, hwAt, bankAt, wallAt, mapKey, pushToast, saveGhost,
+  game, keys, pts, N, HW, ALT_HW, RACE_LAPS, SECTORS,
+  tangentAt, normalAt, nearestIdx, nearestIdxNear, hwAt, edgeAt, bankAt, wallAt, mapKey, pushToast, saveGhost, setQuality,
   altPts, altN, altTangentAt, altNormalAt, altNearest, altSeg, JUNCTION,
 } from '../game/state'
 import { updateAudio, toggleMute } from '../game/audio'
@@ -310,7 +310,6 @@ export default function Car() {
       g.y += (altPts[idx].y - g.y) * damp(9, dt)
     } else {
       g.seg = 'ground'
-      const hwHere = hwAt(idx)
       // CONTINUOUS road height: project the car onto the local spline segment
       // and lerp the two sample heights, then add the lateral bank. A stepped
       // per-sample target + soft damping is exactly what made the car float
@@ -332,7 +331,7 @@ export default function Car() {
       const yRoad = yLine + bankAt(idx) * sideNow
       // real tracks (per-point width) end at the painted edge; the city keeps
       // its wider shoulder feel
-      g.onTrack = main.dist <= hwHere + (game.track.hw ? 0.6 : 1.4)
+      g.onTrack = Math.abs(sideNow) <= edgeAt(idx, sideNow) + (game.track.hw ? 0.6 : 1.4)
       // tight follow — the target is continuous so it can be stiff without pops
       g.y += (yRoad - g.y) * damp(16, dt)
     }
@@ -399,15 +398,15 @@ export default function Car() {
       const c = g.route === 'alt' ? altPts[idx] : pts[idx]
       const side = (g.pos.x - c.x) * n.x + (g.pos.z - c.z) * n.z
       const realTrack = !!game.track.hw
-      const hwHere = realTrack ? hwAt(idx) : HW
+      const hwHere = realTrack ? edgeAt(idx, side) : HW // widened edge on this side
       // where the map model has its own wall close to the edge (Sepang pit wall,
       // pit-exit nose) stop the car body (~1.1 m half width) at THAT wall
       const wOff = realTrack ? wallAt(idx, side) : 0
       const LIM = g.route === 'alt' ? ALT_HW - 0.35
-        : hwHere + (realTrack ? (wOff ? Math.min(0.9, wOff - 1.1) : 0.9) : 1.9)
+        : hwHere + (realTrack ? (wOff ? Math.min(0.9, hwAt(idx) + wOff - 1.1 - hwHere) : 0.9) : 1.9)
       if (g.route === 'main') {
         g.onCurb = realTrack
-          ? Math.abs(side) > hwHere - 0.9 && Math.abs(side) < LIM // painted kerb band
+          ? Math.abs(side) > hwHere - 0.9 && Math.abs(side) < LIM // kerb band at the (widened) edge
           : Math.abs(side) > HW - 0.3 && Math.abs(side) < HW + 1.5
       }
       let open = false
@@ -459,14 +458,25 @@ export default function Car() {
     grp.position.set(g.pos.x, g.y, g.pos.z)
     grp.rotation.y = g.heading
     grp.rotation.x = g.pitch + sim.current.wt
-    grp.rotation.z = THREE.MathUtils.clamp(c.ay * (g.spec.f1 ? 0.0015 : 0.004), -0.07, 0.07) + sim.current.roll
+    grp.rotation.z = THREE.MathUtils.clamp(c.ay * (g.spec.roll ?? 0.004), -0.07, 0.07) + sim.current.roll
 
     /* wheels + suspension bob (guarded — GLB may still be resolving) */
     const car = carRefs.current
-    g.wheelSpin = (g.wheelSpin + (g.vf / WHEEL_R) * dt) % (Math.PI * 2)
+    const P = prepare(g.spec)
+    // locked wheels (handbrake) stop turning; spinning drive wheels over-rotate
+    const wheelW = g.vf / P.wheelR * (hand && Math.abs(g.vf) > 1 ? 0 : 1 + 0.25 * c.spin)
+    g.wheelSpin = (g.wheelSpin + wheelW * dt) % (Math.PI * 2)
     if (car) {
       for (const w of car.wheels) w.rotation.x = g.wheelSpin
-      for (const w of car.frontWheels) w.rotation.y = g.steer * 0.42
+      // road wheel angle from the physics (speed-limited lock), nudged toward the
+      // driver's input so steering reads at speed too; Ackermann: inside wheel
+      // turns tighter than the outside one, like real steering geometry
+      const ang = c.delta + (g.steer * P.lock - c.delta) * 0.35
+      const tn = Math.tan(ang)
+      for (const w of car.frontWheels) {
+        const inner = Math.sign(w.position.x) === Math.sign(ang) ? -1 : 1
+        w.rotation.y = Math.atan(P.L * tn / (P.L + inner * 0.5 * P.track * Math.abs(tn)))
+      }
     }
     if (bob.current) {
       const bobAmp = (g.onTrack ? 0.018 : 0.045) * THREE.MathUtils.clamp(Math.abs(g.vf) / 18, 0, 1)
@@ -576,6 +586,11 @@ export default function Car() {
     }
 
     /* ---------- cameras: C cycles BACK · CLOSE BACK · FRONT ---------- */
+    if (keys.KeyV && !prevKeys.current.v) {
+      setQuality(g.quality === 'low' ? 'high' : 'low')
+      pushToast(g.quality === 'low' ? 'GRAPHICS — LOW (faster)' : 'GRAPHICS — HIGH')
+    }
+    prevKeys.current.v = !!keys.KeyV
     if (keys.KeyC && !prevKeys.current.c) {
       g.cam = (g.cam + 1) % 3
       pushToast(['◉ CAMERA — BACK', '◉ CAMERA — CLOSE BACK', '◉ CAMERA — FRONT'][g.cam])
@@ -647,7 +662,10 @@ export default function Car() {
 
     /* engine / wind / screech / tunnel audio */
     updateAudio({
-      rpm: c.rpm / prepare(g.spec).redline,
+      spec: g.spec,
+      rpmAbs: c.rpm,
+      dt,
+      rpm: c.rpm / P.redline,
       kmh: g.kmh,
       throttle: c.shift > 0 ? 0 : throttle,
       screech: g.drift.active || (c.spin > 0 && g.kmh > 15) || (!!hand && Math.abs(g.vr) > 2.5 && g.kmh > 30),

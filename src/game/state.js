@@ -1,15 +1,14 @@
 import * as THREE from 'three'
 import { SEPANG_TRACK } from './maps/sepangTrack.data'
 import { newDrivetrain } from './physics'
-import { SEPANG_WALLS } from './maps/sepangWalls.data'
+import { SEPANG_WALLS, SEPANG_EXT } from './maps/sepangWalls.data'
 
 /* ---------- constants ---------- */
 /* HW, N, SECTORS, ALT_HW and the spline arrays below are the ACTIVE track's
    values. They are `let` because setActiveMap() swaps them between the city and
    Sepang tracks (ES module live bindings, so every importer sees the swap). */
-export let HW = 8                  // half width of road
+export let HW = 12                 // half width of road (wide: room to race side by side)
 export let N = 900                 // samples along the loop
-export const WHEEL_R = 0.34
 const SCALE = 2.4                  // world scale — ~2.8 km lap
 
 /* ---------- selectable cars (specs live in cars.js) ---------- */
@@ -63,6 +62,14 @@ export function bankAt(i) {
   const b = game.track.bank
   return b ? b[(((i | 0) % N) + N) % N] : 0
 }
+/* drivable half-width on one side (side = sign along normalAt): the painted
+   edge plus any widening baked for real tracks; the city is uniform */
+export function edgeAt(i, side) {
+  const t = game.track
+  if (!t.hw) return HW
+  const k = (((i | 0) % N) + N) % N
+  return t.hw[k] + (t.ext ? (side > 0 ? t.ext.pos : t.ext.neg)[k] : 0)
+}
 /* distance past the painted edge to the map model's own wall on that side
    (side = sign along normalAt), 0 = no wall close by */
 export function wallAt(i, side) {
@@ -96,8 +103,8 @@ export function minDistToTrack(x, z) {
 }
 
 /* ---------- alternate route: flyover → tunnel → underwater glass → rejoin ---------- */
-export const ALT_HW = 6.5              // half width of the alt road
-export const TUN_HW = 9                // tunnel half width (walls)
+export const ALT_HW = 8.5              // half width of the alt road
+export const TUN_HW = 11               // tunnel half width (walls)
 export const TUN_H = 7                 // tunnel clearance height
 export const RIVER = { xMin: -95, xMax: 95, zMax: -60, bed: -13 }
 
@@ -228,6 +235,7 @@ const sepangTrack = (() => {
     hw: T.hw,               // per-point half-width (m) to the painted edge
     bank: T.bank,           // lateral slope (m of rise per m toward +normal)
     wall: SEPANG_WALLS,     // GLB's own pit wall/armco close to the edge, per side
+    ext: SEPANG_EXT,        // widened asphalt past the painted edge, per side
     lapLen: T.lapLen,
     SECTORS: [Math.round(T.n / 3), Math.round((2 * T.n) / 3)],
     altPts: [], altN: 0, altSeg: [], JUNCTION: SAFE_JUNCTION, hasAlt: false,
@@ -274,6 +282,7 @@ export const game = {
   count: -1, // countdown step (drives the 3D start lights): 0,1,2 red · 3 GO · -1 idle
   started: false, raceOn: false, raceOver: false,
   muted: false, wrongWay: false, wrongTime: 0,
+  quality: ls?.getItem('apex-quality') || 'high', // 'high' | 'low' graphics, see App.jsx
   lap: 1, lapStart: 0, raceStart: 0, cp: 0, prevIdx: 0, lapDirty: false,
   lastLap: null, lapTimes: [], totalTime: 0,
   best: ls ? Number(ls.getItem('apex-best')) || null : null,
@@ -328,6 +337,15 @@ export function resetRace() {
   g.ghostRec = []
 }
 
+/* graphics quality — App.jsx listens for the event and re-renders the canvas */
+export function setQuality(q, persist = true) {
+  if (game.quality === q) return
+  game.quality = q
+  // the auto-drop is per session; only the player's own choice (V) is saved
+  if (persist) try { ls?.setItem('apex-quality', q) } catch { /* private mode */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('apex-quality'))
+}
+
 export function pushToast(text) {
   game.toastId += 1
   game.toast = { text, id: game.toastId }
@@ -339,7 +357,7 @@ export const keys = {}
 /* debug/autopilot hook — reads LIVE track data (post-swap) via getters */
 if (typeof window !== 'undefined' && import.meta.env.DEV) {
   window.__apex = {
-    game, keys, tangentAt, nearestIdx, nearestIdxNear, hwAt, bankAt,
+    game, keys, tangentAt, nearestIdx, nearestIdxNear, hwAt, bankAt, CARS, newDrivetrain,
     altTangentAt, altNearest,
     get pts() { return pts }, get N() { return N },
     get altPts() { return altPts }, get altN() { return altN }, get altSeg() { return altSeg },

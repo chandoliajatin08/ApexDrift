@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { ACESFilmicToneMapping } from 'three'
 import { Canvas } from '@react-three/fiber'
-import { Environment, useProgress } from '@react-three/drei'
+import { Environment, PerformanceMonitor, useProgress } from '@react-three/drei'
 import { motion, AnimatePresence } from 'framer-motion'
 import Track from './components/Track'
 import SepangWorld from './components/SepangWorld'
@@ -9,7 +9,8 @@ import Car from './components/Car'
 import Rivals from './components/Rivals'
 import HUD from './components/HUD'
 import Effects from './components/Effects'
-import { initInput } from './game/state'
+import DevHook from './components/DevHook'
+import { initInput, game, setQuality, pushToast } from './game/state'
 
 function Loader({ onDone }) {
   const { progress, active } = useProgress()
@@ -42,16 +43,27 @@ function Loader({ onDone }) {
   )
 }
 
+/* ?q=high or ?q=low pins the graphics level (no auto-drop) — handy on a
+   machine you know, and for the debug/ play-test scripts */
+const PINNED = typeof location !== 'undefined' && new URLSearchParams(location.search).get('q')
+if (PINNED === 'high' || PINNED === 'low') game.quality = PINNED
+
 export default function App() {
   const [ready, setReady] = useState(false)
   const [mapId, setMapId] = useState('city') // active world; swapped by the map picker
   useEffect(() => initInput(), [])
+  const [quality, setQ] = useState(game.quality)
+  useEffect(() => {
+    const on = () => setQ(game.quality)
+    addEventListener('apex-quality', on)
+    return () => removeEventListener('apex-quality', on)
+  }, [])
 
   return (
     <>
       <Canvas
         shadows
-        dpr={1}
+        dpr={quality === 'low' ? 0.75 : 1}
         camera={{ fov: 62, near: 0.5, far: 4000, position: [0, 5, -250] }}
         gl={{
           antialias: false, // SMAA in the composer handles AA
@@ -60,6 +72,10 @@ export default function App() {
           toneMappingExposure: 1.1,
         }}
       >
+        {/* sustained low frame rate → drop to LOW graphics once (V toggles back) */}
+        {!PINNED && <PerformanceMonitor flipflops={1} onDecline={() => {
+          if (game.quality === 'high') { setQuality('low', false); pushToast('GRAPHICS — LOW (low frame rate) · V to switch') }
+        }} />}
         <Suspense fallback={null}>
           {/* ONE world mounted at a time — never both (RAM-safety on low-end GPUs) */}
           {mapId === 'sepang' ? (
@@ -82,7 +98,8 @@ export default function App() {
           )}
           <Car />
           <Rivals />
-          <Effects />
+          <Effects quality={quality} />
+          {import.meta.env.DEV && <DevHook />}
         </Suspense>
       </Canvas>
       <HUD ready={ready} onPickMap={setMapId} />

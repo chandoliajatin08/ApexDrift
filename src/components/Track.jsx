@@ -1380,7 +1380,7 @@ function Traffic() {
   const hitAt = useRef(-9)
   const cars = useMemo(() => Array.from({ length: AI_COUNT }, (_, i) => ({
     si: ((i + 0.5) / AI_COUNT) * N,
-    lane: (i % 2 ? 1 : -1) * (2.0 + (i % 3) * 0.9),
+    lane: (i % 2 ? 1 : -1) * HW * (0.25 + (i % 3) * 0.15), // spread across the (wide) road
     speed: 17 + ((i * 37) % 9), // 61-93 km/h
   })), [])
   useMemo(() => { game.ai = cars.map(() => ({ x: 0, z: 0 })) }, [cars])

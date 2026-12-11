@@ -66,7 +66,7 @@ function maxPower(p) {
 export function newDrivetrain(spec) {
   const p = prepare(spec)
   return {
-    r: 0, gear: 1, rpm: p.idle, shift: 0, auto: true, tc: true,
+    r: 0, delta: 0, gear: 1, rpm: p.idle, shift: 0, auto: true, tc: true,
     ax: 0, ay: 0, spin: 0, slideR: 0, fzF: p.W * p.wf, fzR: p.W * (1 - p.wf),
   }
 }
@@ -173,6 +173,7 @@ export function stepVehicle(g, inp, spec, env, dt) {
     const counter = Math.min(p.lock, Math.abs(beta) + 0.08)
     const lim = Math.sign(inp.steer) === Math.sign(beta) ? Math.max(grip, counter) : grip
     const delta = clamp(inp.steer * p.lock, -lim, lim)
+    c.delta = delta
     const sd = Math.sin(delta), cd = Math.cos(delta)
 
     /* ---- slip angles from tire contact-patch velocities ---- */

@@ -400,7 +400,7 @@ export default function HUD({ ready, onPickMap }) {
       </motion.div>
 
       <motion.div className="card help" initial={{ y: 30, opacity: 0 }} animate={{ y: 0, opacity: 0.8 }} transition={{ ...spring, delay: 0.35 }}>
-        W/S gas·brake · A/D steer · SPACE handbrake · N nitro · E/Q shift · G auto · T TC · C cam · R reset · M {game.muted ? 'unmute 🔇' : 'mute 🔊'}
+        W/S gas·brake · A/D steer · SPACE handbrake · N nitro · E/Q shift · G auto · T TC · C cam · V graphics · R reset · M {game.muted ? 'unmute 🔇' : 'mute 🔊'}
       </motion.div>
 
       {game.wrongWay && <div className="wrongway">⚠ WRONG WAY</div>}
