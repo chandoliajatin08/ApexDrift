@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { prepare, newDrivetrain } from '../game/physics'
 import { game, pts, N, CARS, MAPS, altPts, altN, RACE_LAPS, resetRace, setActiveMap } from '../game/state'
 import { initAudio } from '../game/audio'
+import { setupRace, playerPosition, standings, RIVAL_COUNT } from '../game/race'
 
 const fmt = (ms) => {
   const m = Math.floor(ms / 60000)
@@ -87,7 +88,7 @@ function Countdown({ ready }) {
       if (i === 3) {
         game.started = true
         game.raceOn = true
-        game.lapStart = performance.now()
+        game.lapStart = game.raceStart = performance.now()
         timers.push(setTimeout(() => { setStep(4); game.count = 4 }, 900))
       }
     }, 900 * (i + 1))))
@@ -219,6 +220,13 @@ function Minimap() {
       }
       const [sx, sy] = mp(pts[0])
       mm.fillStyle = '#ffe95e'; mm.fillRect(sx - 3, sy - 3, 6, 6)
+      // race rivals
+      for (const r of game.rivals) {
+        const [rx, ry] = mp(r)
+        mm.beginPath(); mm.arc(rx, ry, 3.5, 0, Math.PI * 2)
+        mm.fillStyle = '#' + r.color.toString(16).padStart(6, '0'); mm.fill()
+        mm.strokeStyle = 'rgba(0,0,0,.6)'; mm.lineWidth = 1; mm.stroke()
+      }
       // AI traffic dots
       mm.fillStyle = '#ffb14e'
       for (const a of game.ai) {
@@ -292,6 +300,7 @@ export default function HUD({ ready, onPickMap }) {
     <>
       <motion.div className="card hud" initial={{ x: -40, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={spring}>
         <div className="lap">LAP {Math.min(game.lap, RACE_LAPS)}/{RACE_LAPS}</div>
+        {game.rivals.length > 0 && <div className="pos">POS {playerPosition()}/{RIVAL_COUNT + 1}</div>}
         <div className="time"><b>TIME</b>{fmt(cur)}</div>
         <div className="time"><b>LAST</b>{game.lastLap ? fmt(game.lastLap) : '—'}</div>
         <div className="time"><b>BEST</b>{game.best ? fmt(game.best) : '—'}</div>
@@ -350,6 +359,21 @@ export default function HUD({ ready, onPickMap }) {
           <motion.div className="summary" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
             <motion.div className="card summaryCard" initial={{ y: 50, scale: 0.9 }} animate={{ y: 0, scale: 1 }} transition={spring}>
               <h2>RACE COMPLETE</h2>
+              {game.rivals.length > 0 && <div className="finishPos">FINISHED P{playerPosition()}</div>}
+              {game.rivals.length > 0 && (
+                <div className="standings">
+                  {standings().map((row, i, all) => (
+                    <div className={`time${row.you ? ' you' : ''}`} key={row.name}>
+                      <b>P{i + 1}</b>
+                      <span className="swatch" style={{ background: '#' + row.color.toString(16).padStart(6, '0') }} />
+                      <span className="who">{row.name}</span>
+                      <span className="res">
+                        {row.time == null ? 'racing…' : i === 0 ? fmt(row.time) : `+${((row.time - all[0].time) / 1000).toFixed(3)}s`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {game.lapTimes.map((t, i) => (
                 <div className="time" key={i}><b>LAP {i + 1}</b>{fmt(t)}{t === Math.min(...game.lapTimes) ? ' ★' : ''}</div>
               ))}
@@ -358,7 +382,7 @@ export default function HUD({ ready, onPickMap }) {
               <motion.button
                 whileHover={{ scale: 1.06 }}
                 whileTap={{ scale: 0.95 }}
-                onClick={() => { resetRace(); setRaceKey((k) => k + 1) }}
+                onClick={() => { resetRace(); setupRace(); setRaceKey((k) => k + 1) }}
               >
                 RESTART
               </motion.button>
@@ -395,7 +419,7 @@ export default function HUD({ ready, onPickMap }) {
         {ready && mapPicked && !chosen && (
           <CarSelect
             key="select"
-            onPick={(c) => { game.spec = c; game.car = newDrivetrain(c); setChosen(true); initAudio() }}
+            onPick={(c) => { game.spec = c; game.car = newDrivetrain(c); setupRace(); setChosen(true); initAudio() }}
           />
         )}
       </AnimatePresence>
