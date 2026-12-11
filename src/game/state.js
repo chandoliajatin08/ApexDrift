@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { SEPANG_TRACK } from './maps/sepangTrack.data'
 import { newDrivetrain } from './physics'
+import { SEPANG_WALLS } from './maps/sepangWalls.data'
 
 /* ---------- constants ---------- */
 /* HW, N, SECTORS, ALT_HW and the spline arrays below are the ACTIVE track's
@@ -61,6 +62,12 @@ export function hwAt(i) {
 export function bankAt(i) {
   const b = game.track.bank
   return b ? b[(((i | 0) % N) + N) % N] : 0
+}
+/* distance past the painted edge to the map model's own wall on that side
+   (side = sign along normalAt), 0 = no wall close by */
+export function wallAt(i, side) {
+  const w = game.track.wall
+  return w ? (side > 0 ? w.pos : w.neg)[(((i | 0) % N) + N) % N] : 0
 }
 /* windowed nearest — the last known index anchors the search so Sepang's two
    near-parallel straights (~25 m apart) can never steal the car's spline index
@@ -220,6 +227,7 @@ const sepangTrack = (() => {
     id: 'sepang', pts: p, N: T.n, HW: 7.5,
     hw: T.hw,               // per-point half-width (m) to the painted edge
     bank: T.bank,           // lateral slope (m of rise per m toward +normal)
+    wall: SEPANG_WALLS,     // GLB's own pit wall/armco close to the edge, per side
     lapLen: T.lapLen,
     SECTORS: [Math.round(T.n / 3), Math.round((2 * T.n) / 3)],
     altPts: [], altN: 0, altSeg: [], JUNCTION: SAFE_JUNCTION, hasAlt: false,
@@ -240,14 +248,20 @@ export function setActiveMap(id) {
   const t = tracks[id] || cityTrack
   pts = t.pts; N = t.N; HW = t.HW; SECTORS = t.SECTORS
   altPts = t.altPts; altN = t.altN; altSeg = t.altSeg; JUNCTION = t.JUNCTION
-  game.map = id
+  game.map = t.id
   game.track = t
+  // records are per map — a city ghost/best must never replay or count on Sepang
+  game.best = Number(ls?.getItem(mapKey('apex-best'))) || null
+  game.bestSectors = lsJSON(mapKey('apex-sectors'))
+  game.ghost = lsJSON(mapKey('apex-ghost'))
   resetRace()
 }
 
 /* ---------- mutable game state (written by physics, read by HUD) ---------- */
 const ls = typeof localStorage !== 'undefined' ? localStorage : null
 const lsJSON = (k) => { try { return JSON.parse(ls?.getItem(k)) || null } catch { return null } }
+/* localStorage key for the active map's records (city keeps the original keys) */
+export const mapKey = (k) => (game.map === 'city' ? k : `${k}-${game.map}`)
 
 export const game = {
   pos: pts[0].clone(),
@@ -289,8 +303,8 @@ export function saveGhost(rec, sectors) {
   game.ghost = rec
   if (sectors) game.bestSectors = sectors
   try {
-    ls?.setItem('apex-ghost', JSON.stringify(rec))
-    if (sectors) ls?.setItem('apex-sectors', JSON.stringify(sectors))
+    ls?.setItem(mapKey('apex-ghost'), JSON.stringify(rec))
+    if (sectors) ls?.setItem(mapKey('apex-sectors'), JSON.stringify(sectors))
   } catch { /* quota — ghost just won't persist */ }
 }
 

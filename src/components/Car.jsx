@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import {
   game, keys, pts, N, HW, WHEEL_R, ALT_HW, RACE_LAPS, SECTORS,
-  tangentAt, normalAt, nearestIdx, nearestIdxNear, hwAt, bankAt, pushToast, saveGhost,
+  tangentAt, normalAt, nearestIdx, nearestIdxNear, hwAt, bankAt, wallAt, mapKey, pushToast, saveGhost,
   altPts, altN, altTangentAt, altNormalAt, altNearest, altSeg, JUNCTION,
 } from '../game/state'
 import { updateAudio, toggleMute } from '../game/audio'
@@ -400,7 +400,11 @@ export default function Car() {
       const side = (g.pos.x - c.x) * n.x + (g.pos.z - c.z) * n.z
       const realTrack = !!game.track.hw
       const hwHere = realTrack ? hwAt(idx) : HW
-      const LIM = g.route === 'alt' ? ALT_HW - 0.35 : hwHere + (realTrack ? 0.9 : 1.9)
+      // where the map model has its own wall close to the edge (Sepang pit wall,
+      // pit-exit nose) stop the car body (~1.1 m half width) at THAT wall
+      const wOff = realTrack ? wallAt(idx, side) : 0
+      const LIM = g.route === 'alt' ? ALT_HW - 0.35
+        : hwHere + (realTrack ? (wOff ? Math.min(0.9, wOff - 1.1) : 0.9) : 1.9)
       if (g.route === 'main') {
         g.onCurb = realTrack
           ? Math.abs(side) > hwHere - 0.9 && Math.abs(side) < LIM // painted kerb band
@@ -550,7 +554,7 @@ export default function Car() {
         g.lapTimes.push(t)
         if (!g.best || t < g.best) {
           g.best = t
-          try { localStorage.setItem('apex-best', String(Math.round(t))) } catch { /* private mode */ }
+          try { localStorage.setItem(mapKey('apex-best'), String(Math.round(t))) } catch { /* private mode */ }
           // a lap that detoured through the alt route has a hole in its recording —
           // keep the previous coherent ghost rather than saving a teleporting one
           if (!g.lapDirty) saveGhost(g.ghostRec.slice(), sim.current.sectors.slice())
