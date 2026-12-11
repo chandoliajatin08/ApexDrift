@@ -16,6 +16,7 @@
 import { Component, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import * as THREE from 'three'
 import { useGLTF } from '@react-three/drei'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 
 /* per-car paint specs */
 const PAINT = {
@@ -35,32 +36,141 @@ export function makePaint(id) {
   })
 }
 
-const WHEEL_RE = /wheel|tyre|tire|rim/i
-const FRONT_RE = /(_|\b)(f[lr]?|front)(_|\b)|fl|fr/i
+/* ---------- wheel rig ----------
+   Downloaded models rarely have usable wheel pivots: some merge both wheels of
+   an axle into one mesh (Bugatti, Mercedes), others bake the wheel off-origin
+   (McLaren), so rotating "the wheel mesh" swings it around the car. Instead we
+   split every triangle inside each tire's cylinder into its own mesh, parented
+   to a pivot AT the wheel centre. Pivots use 'YXZ' order, like the procedural
+   car's hubs: rotation.y steers, rotation.x spins.
+   Tire positions are measured per model in normalised car space (nose +Z,
+   metres): x = |lateral centre|, y = hub height, z = axle, R radius, half =
+   half the tire width. debug/wheels.mjs shoots each car on full lock. */
+const WHEELS = {
+  lambo:    { f: { x: 0.88, y: 0.33, z: 1.33, R: 0.33, half: 0.17 }, r: { x: 0.87, y: 0.34, z: -1.37, R: 0.35, half: 0.22 } },
+  mclaren:  { f: { x: 0.75, y: 0.57, z: 1.21, R: 0.37, half: 0.2 },  r: { x: 0.76, y: 0.57, z: -1.48, R: 0.37, half: 0.22 } },
+  bugatti:  { f: { x: 0.92, y: 0.47, z: 1.28, R: 0.4, half: 0.15 },  r: { x: 0.92, y: 0.47, z: -1.37, R: 0.4, half: 0.17 } },
+  mercedes: { f: { x: 1.22, y: 0.47, z: 1.47, R: 0.44, half: 0.32 }, r: { x: 1.16, y: 0.43, z: -1.78, R: 0.4, half: 0.32 } },
+  spark:    { f: { x: 0.81, y: 0.38, z: 1.55, R: 0.35, half: 0.15 }, r: { x: 0.78, y: 0.38, z: -1.87, R: 0.37, half: 0.19 } },
+}
+
+function rigWheels(root, id) {
+  const cfg = WHEELS[id]
+  if (!cfg) return { wheels: [], frontWheels: [] }
+  root.updateMatrixWorld(true)
+  const found = []
+  for (const [w, front] of [[cfg.f, true], [cfg.r, false]]) {
+    for (const sx of [-1, 1]) found.push({ ...w, x: w.x * sx, front })
+  }
+  const pivots = found.map((w) => {
+    const g = new THREE.Group()
+    g.position.copy(root.worldToLocal(new THREE.Vector3(w.x, w.y, w.z)))
+    g.rotation.order = 'YXZ'
+    return g
+  })
+  const meshes = []
+  root.traverse((o) => { if (o.isMesh && !o.isSkinnedMesh && o.geometry.attributes.position) meshes.push(o) })
+  for (const p of pivots) root.add(p) // before attach(): pivots need their world matrix
+  root.updateMatrixWorld(true)
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3()
+  const inside = (v, w) => Math.abs(v.x - w.x) <= w.half + 0.04
+    && (v.y - w.y) ** 2 + (v.z - w.z) ** 2 <= (w.R * 1.04) ** 2
+  for (const mesh of meshes) {
+    const geo = mesh.geometry, pos = geo.attributes.position
+    const index = geo.index ? geo.index.array : null
+    const triCount = (index ? index.length : pos.count) / 3
+    const groups = geo.groups.length ? geo.groups : [{ start: 0, count: triCount * 3, materialIndex: 0 }]
+    const keep = [], parts = found.map(() => [])
+    const keepGroups = [], partGroups = found.map(() => [])
+    for (const gr of groups) {
+      const k0 = keep.length, p0 = parts.map((p) => p.length)
+      for (let t = gr.start; t < gr.start + gr.count; t += 3) {
+        const i0 = index ? index[t] : t, i1 = index ? index[t + 1] : t + 1, i2 = index ? index[t + 2] : t + 2
+        a.fromBufferAttribute(pos, i0).applyMatrix4(mesh.matrixWorld)
+        b.fromBufferAttribute(pos, i1).applyMatrix4(mesh.matrixWorld)
+        c.fromBufferAttribute(pos, i2).applyMatrix4(mesh.matrixWorld)
+        const wi = found.findIndex((w) => inside(a, w) && inside(b, w) && inside(c, w))
+        ;(wi < 0 ? keep : parts[wi]).push(i0, i1, i2)
+      }
+      keepGroups.push({ start: k0, count: keep.length - k0, materialIndex: gr.materialIndex })
+      parts.forEach((p, w) => partGroups[w].push({ start: p0[w], count: p.length - p0[w], materialIndex: gr.materialIndex }))
+    }
+    if (keep.length === triCount * 3) continue // nothing of a wheel in this mesh
+    const sub = (idx, grs) => {
+      const g = new THREE.BufferGeometry()
+      for (const k in geo.attributes) g.setAttribute(k, geo.attributes[k]) // shared, uploaded once
+      g.setIndex(idx)
+      if (geo.groups.length) for (const gr of grs) if (gr.count) g.addGroup(gr.start, gr.count, gr.materialIndex)
+      g.computeBoundingSphere(); g.computeBoundingBox()
+      return g
+    }
+    parts.forEach((idx, w) => {
+      if (!idx.length) return
+      const m = new THREE.Mesh(sub(idx, partGroups[w]), mesh.material)
+      m.castShadow = true
+      m.matrixAutoUpdate = true
+      mesh.matrixWorld.decompose(m.position, m.quaternion, m.scale)
+      pivots[w].attach(m) // keep its world placement, now relative to the wheel centre
+    })
+    mesh.geometry = sub(keep, keepGroups)
+  }
+  // sit the car on its tires — some models carry stray geometry below them
+  // (the McLaren floated ~20 cm because its lowest vertex wasn't a tire)
+  root.position.y -= Math.min(...found.map((w) => w.y - w.R))
+  root.updateMatrixWorld(true)
+  return { wheels: pivots, frontWheels: pivots.filter((_, i) => found[i].front) }
+}
 
 /* force-flip a model whose nose the heuristic gets wrong: { lambo: true } */
 const NOSE_OVERRIDE = {}
 
-/* scan a loaded scene: collect wheels (split front/rear) */
-function analyse(root) {
-  const wheels = [], frontWheels = []
-  root.traverse((o) => {
-    if (!o.isMesh) return
-    const name = `${o.name} ${o.parent?.name || ''}`
-    if (WHEEL_RE.test(name)) {
-      o.rotation.order = 'YXZ'
-      wheels.push(o)
+/* ---------- draw-call diet ----------
+   A downloaded hypercar is hundreds of tiny meshes (the McLaren: 261 after the
+   wheel split) and each one is a draw call — twice, with the shadow pass. That
+   was the single biggest per-frame cost in the game. Bake every mesh under
+   `container` (except other pivots) into one mesh per material. */
+/* always a fresh copy: attributes are shared (glTF cache, wheel split) and
+   baking a matrix into a shared one would move every mesh that uses it */
+function toFloat(attr) {
+  const n = attr.count, k = attr.itemSize, out = new Float32Array(n * k)
+  for (let i = 0; i < n; i++) for (let c = 0; c < k; c++) out[i * k + c] = attr.getComponent(i, c)
+  return new THREE.BufferAttribute(out, k)
+}
+function mergeByMaterial(container, skip) {
+  container.updateMatrixWorld(true)
+  const inv = new THREE.Matrix4().copy(container.matrixWorld).invert()
+  const buckets = new Map()
+  const visit = (o) => {
+    for (const ch of [...o.children]) {
+      if (skip.has(ch)) continue
+      visit(ch)
+      if (!ch.isMesh || ch.isSkinnedMesh || Array.isArray(ch.material) || ch.geometry.morphAttributes.position) continue
+      const g = new THREE.BufferGeometry()
+      const names = Object.keys(ch.geometry.attributes).sort()
+      for (const k of names) g.setAttribute(k, toFloat(ch.geometry.attributes[k]))
+      const idx = ch.geometry.index ? Array.from(ch.geometry.index.array) : [...Array(ch.geometry.attributes.position.count).keys()]
+      const mx = new THREE.Matrix4().multiplyMatrices(inv, ch.matrixWorld)
+      // mirrored halves (negative scale): baking the matrix flips the winding,
+      // which would back-face-cull the whole panel — swap two corners back
+      if (mx.determinant() < 0) for (let t = 0; t < idx.length; t += 3) [idx[t + 1], idx[t + 2]] = [idx[t + 2], idx[t + 1]]
+      g.setIndex(idx)
+      g.applyMatrix4(mx)
+      const key = ch.material.uuid + '|' + names.map((k) => k + ch.geometry.attributes[k].itemSize).join()
+      if (!buckets.has(key)) buckets.set(key, { mat: ch.material, geos: [], src: [] })
+      buckets.get(key).geos.push(g)
+      buckets.get(key).src.push(ch)
     }
-  })
-  // fronts = wheel pivots on the nose half (+Z after normalize)
-  if (wheels.length) {
-    const zs = wheels.map((w) => new THREE.Vector3().setFromMatrixPosition(w.matrixWorld).z)
-    const mid = (Math.min(...zs) + Math.max(...zs)) / 2
-    wheels.forEach((w, i) => {
-      if (zs[i] > mid + 0.01 || FRONT_RE.test(w.name)) frontWheels.push(w)
-    })
   }
-  return { wheels, frontWheels }
+  visit(container)
+  for (const { mat, geos, src } of buckets.values()) {
+    if (src.length < 2) continue
+    const merged = mergeGeometries(geos)
+    if (!merged) continue
+    const m = new THREE.Mesh(merged, mat)
+    m.castShadow = src.some((o) => o.castShadow)
+    for (const o of src) o.removeFromParent()
+    container.add(m)
+  }
 }
 
 /* per-model target length (m). F1 single-seaters are longer than road cars. */
@@ -108,34 +218,74 @@ function normalise(root, id) {
   root.updateMatrixWorld(true)
 }
 
+const rigCache = new Map()
+
+/* the normalised, wheel-rigged, draw-call-merged model of one car — built once
+   per id and shared: the player's car uses it, rivals clone it (clones share
+   geometry and materials, so a rival costs draw calls, not memory) */
+function carRig(id, gltf) {
+  if (rigCache.has(id)) return rigCache.get(id)
+  const root = gltf.scene.clone(true)
+  normalise(root, id)
+  const { wheels, frontWheels } = rigWheels(root, id)
+  // keep the model's authored materials — a downloaded hypercar's paint beats a
+  // flat recolor; just push the env reflections so it sits in the sunset lighting
+  root.traverse((o) => {
+    if (!o.isMesh) return
+    o.castShadow = false // a low-poly proxy casts the shadow instead (below)
+    const mats = Array.isArray(o.material) ? o.material : [o.material]
+    for (const m of mats) {
+      if (!m) continue
+      if ('envMapIntensity' in m) m.envMapIntensity = 1.35
+      // transmission forces a full extra scene render every frame — swap the
+      // refractive glass for plain tinted transparency (looks near-identical here)
+      if (m.transmission > 0) {
+        m.transmission = 0
+        m.transparent = true
+        m.opacity = Math.min(m.opacity ?? 1, 0.45)
+        m.depthWrite = false
+        m.needsUpdate = true
+      }
+    }
+  })
+  const pivots = new Set(wheels)
+  for (const p of pivots) mergeByMaterial(p, new Set())
+  mergeByMaterial(root, pivots)
+  // shadow proxy: the full model in the shadow pass doubled its 50k-330k
+  // triangles every frame; the procedural silhouette fitted to its bounds
+  // throws a near-identical shadow for a few hundred
+  const box = new THREE.Box3().setFromObject(root)
+  const size = box.getSize(new THREE.Vector3())
+  const pg = bodyGeometry()
+  pg.computeBoundingBox()
+  const ps = pg.boundingBox.getSize(new THREE.Vector3())
+  pg.scale(size.x / ps.x, size.y / ps.y, size.z / ps.z)
+  pg.computeBoundingBox()
+  pg.translate(0, box.min.y + 0.08 - pg.boundingBox.min.y, 0)
+  const proxy = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }))
+  proxy.castShadow = true
+  root.attach(proxy)
+  const out = { root, wheels, frontWheels }
+  // child slots of the wheel pivots, to find them again in a clone
+  out.wheelIdx = wheels.map((w) => root.children.indexOf(w))
+  out.frontIdx = frontWheels.map((w) => root.children.indexOf(w))
+  rigCache.set(id, out)
+  return out
+}
+
+/* a separate instance for a rival car (same id may be on track twice) */
+export function cloneRig(rig) {
+  const root = rig.root.clone(true)
+  return {
+    root,
+    wheels: rig.wheelIdx.map((i) => root.children[i]),
+    frontWheels: rig.frontIdx.map((i) => root.children[i]),
+  }
+}
+
 function GLBCar({ id, refs }) {
   const gltf = useGLTF(`/assets/cars/${id}.glb`, true) // true → DRACO decoding
-  const built = useMemo(() => {
-    const root = gltf.scene.clone(true)
-    normalise(root, id)
-    const { wheels, frontWheels } = analyse(root)
-    // keep the model's authored materials — a downloaded hypercar's paint beats a
-    // flat recolor; just push the env reflections so it sits in the sunset lighting
-    root.traverse((o) => {
-      if (!o.isMesh) return
-      o.castShadow = true
-      const mats = Array.isArray(o.material) ? o.material : [o.material]
-      for (const m of mats) {
-        if (!m) continue
-        if ('envMapIntensity' in m) m.envMapIntensity = 1.35
-        // transmission forces a full extra scene render every frame — swap the
-        // refractive glass for plain tinted transparency (looks near-identical here)
-        if (m.transmission > 0) {
-          m.transmission = 0
-          m.transparent = true
-          m.opacity = Math.min(m.opacity ?? 1, 0.45)
-          m.depthWrite = false
-          m.needsUpdate = true
-        }
-      }
-    })
-    return { root, wheels, frontWheels }
-  }, [gltf, id])
+  const built = useMemo(() => carRig(id, gltf), [gltf, id])
   // commit-phase assignment: thrown-away render passes must not leave refs
   // pointing at a build that never reached the scene
   useLayoutEffect(() => {
@@ -282,6 +432,34 @@ if (typeof window !== 'undefined') {
   for (const id of ['bugatti', 'mclaren', 'lambo', 'mercedes', 'spark']) {
     probe(id).then((ok) => { if (ok) useGLTF.preload(`/assets/cars/${id}.glb`, true) })
   }
+}
+
+/* a rival's real model (used up close; Rivals.jsx swaps to the procedural car
+   when far away or on LOW graphics) */
+function RivalGLBInner({ id, refs }) {
+  const gltf = useGLTF(`/assets/cars/${id}.glb`, true)
+  const inst = useMemo(() => cloneRig(carRig(id, gltf)), [gltf, id])
+  useLayoutEffect(() => {
+    refs.current = inst
+    return () => { if (refs.current === inst) refs.current = null }
+  }, [inst, refs])
+  return <primitive object={inst.root} />
+}
+export function RivalGLB({ id, refs }) {
+  const [ok, setOk] = useState(false)
+  useEffect(() => {
+    let live = true
+    probe(id).then((v) => { if (live && v) setOk(true) })
+    return () => { live = false }
+  }, [id])
+  if (!ok) return null
+  return (
+    <ModelBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <RivalGLBInner id={id} refs={refs} />
+      </Suspense>
+    </ModelBoundary>
+  )
 }
 
 /* the drivable car body — swap-in replacement for the old inline GLTF handling.

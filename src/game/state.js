@@ -1,46 +1,19 @@
 import * as THREE from 'three'
 import { SEPANG_TRACK } from './maps/sepangTrack.data'
+import { newDrivetrain } from './physics'
+import { SEPANG_WALLS, SEPANG_EXT } from './maps/sepangWalls.data'
 
 /* ---------- constants ---------- */
 /* HW, N, SECTORS, ALT_HW and the spline arrays below are the ACTIVE track's
    values. They are `let` because setActiveMap() swaps them between the city and
    Sepang tracks (ES module live bindings, so every importer sees the swap). */
-export let HW = 8                  // half width of road
+export let HW = 12                 // half width of road (wide: room to race side by side)
 export let N = 900                 // samples along the loop
-export const WHEEL_R = 0.34
 const SCALE = 2.4                  // world scale — ~2.8 km lap
 
-/* ---------- selectable cars ---------- */
-/* engine: peak accel m/s² · cs: cornering stiffness · df: max downforce grip bonus */
-export const CARS = [
-  {
-    id: 'lambo', name: 'Lambo Terzo', trim: 'Grigio Telesto',
-    color: 0x2c2f33, topKmh: 250, engine: 34, cs: 300, df: 0.18,
-    blurb: 'Balanced grip, easy to drift',
-  },
-  {
-    id: 'mclaren', name: 'McLaren P1', trim: 'Papaya Orange',
-    color: 0xff8000, topKmh: 300, engine: 41, cs: 330, df: 0.22,
-    blurb: 'Faster straights, sharper steering',
-  },
-  {
-    id: 'bugatti', name: 'Bugatti Veyron', trim: 'Bleu Royal',
-    color: 0x0a1a4f, topKmh: 400, engine: 55, cs: 290, df: 0.3,
-    blurb: 'Monster speed — brake early!',
-  },
-  {
-    id: 'mercedes', name: 'Mercedes Biome', trim: 'Silver Arrow',
-    color: 0xc7ccd1, topKmh: 350, engine: 48, cs: 372, df: 0.28,
-    blurb: 'Silky-smooth handling — glued to the line',
-  },
-  {
-    id: 'spark', name: 'Spark SRT05e', trim: 'Formula GP',
-    color: 0xe10600, topKmh: 600, engine: 78, cs: 480, df: 0.7,
-    f1: true,            // open-wheel: quick steer, savage brakes, aero grip, slow coast-down
-    maps: ['sepang'],    // built for the Sepang circuit — only selectable there
-    blurb: 'F1 — 600 km/h, huge downforce & braking. Sepang only.',
-  },
-]
+/* ---------- selectable cars (specs live in cars.js) ---------- */
+import { CARS } from './cars'
+export { CARS }
 
 export const RACE_LAPS = 3
 export let SECTORS = [300, 600] // sector boundaries in spline indices (finish = 3rd); per-map
@@ -89,6 +62,20 @@ export function bankAt(i) {
   const b = game.track.bank
   return b ? b[(((i | 0) % N) + N) % N] : 0
 }
+/* drivable half-width on one side (side = sign along normalAt): the painted
+   edge plus any widening baked for real tracks; the city is uniform */
+export function edgeAt(i, side) {
+  const t = game.track
+  if (!t.hw) return HW
+  const k = (((i | 0) % N) + N) % N
+  return t.hw[k] + (t.ext ? (side > 0 ? t.ext.pos : t.ext.neg)[k] : 0)
+}
+/* distance past the painted edge to the map model's own wall on that side
+   (side = sign along normalAt), 0 = no wall close by */
+export function wallAt(i, side) {
+  const w = game.track.wall
+  return w ? (side > 0 ? w.pos : w.neg)[(((i | 0) % N) + N) % N] : 0
+}
 /* windowed nearest — the last known index anchors the search so Sepang's two
    near-parallel straights (~25 m apart) can never steal the car's spline index
    (which would corrupt laps/sectors). Falls back to a global scan when the car
@@ -116,8 +103,8 @@ export function minDistToTrack(x, z) {
 }
 
 /* ---------- alternate route: flyover → tunnel → underwater glass → rejoin ---------- */
-export const ALT_HW = 6.5              // half width of the alt road
-export const TUN_HW = 9                // tunnel half width (walls)
+export const ALT_HW = 8.5              // half width of the alt road
+export const TUN_HW = 11               // tunnel half width (walls)
 export const TUN_H = 7                 // tunnel clearance height
 export const RIVER = { xMin: -95, xMax: 95, zMax: -60, bed: -13 }
 
@@ -247,6 +234,8 @@ const sepangTrack = (() => {
     id: 'sepang', pts: p, N: T.n, HW: 7.5,
     hw: T.hw,               // per-point half-width (m) to the painted edge
     bank: T.bank,           // lateral slope (m of rise per m toward +normal)
+    wall: SEPANG_WALLS,     // GLB's own pit wall/armco close to the edge, per side
+    ext: SEPANG_EXT,        // widened asphalt past the painted edge, per side
     lapLen: T.lapLen,
     SECTORS: [Math.round(T.n / 3), Math.round((2 * T.n) / 3)],
     altPts: [], altN: 0, altSeg: [], JUNCTION: SAFE_JUNCTION, hasAlt: false,
@@ -267,14 +256,20 @@ export function setActiveMap(id) {
   const t = tracks[id] || cityTrack
   pts = t.pts; N = t.N; HW = t.HW; SECTORS = t.SECTORS
   altPts = t.altPts; altN = t.altN; altSeg = t.altSeg; JUNCTION = t.JUNCTION
-  game.map = id
+  game.map = t.id
   game.track = t
+  // records are per map — a city ghost/best must never replay or count on Sepang
+  game.best = Number(ls?.getItem(mapKey('apex-best'))) || null
+  game.bestSectors = lsJSON(mapKey('apex-sectors'))
+  game.ghost = lsJSON(mapKey('apex-ghost'))
   resetRace()
 }
 
 /* ---------- mutable game state (written by physics, read by HUD) ---------- */
 const ls = typeof localStorage !== 'undefined' ? localStorage : null
 const lsJSON = (k) => { try { return JSON.parse(ls?.getItem(k)) || null } catch { return null } }
+/* localStorage key for the active map's records (city keeps the original keys) */
+export const mapKey = (k) => (game.map === 'city' ? k : `${k}-${game.map}`)
 
 export const game = {
   pos: pts[0].clone(),
@@ -287,11 +282,13 @@ export const game = {
   count: -1, // countdown step (drives the 3D start lights): 0,1,2 red · 3 GO · -1 idle
   started: false, raceOn: false, raceOver: false,
   muted: false, wrongWay: false, wrongTime: 0,
-  lap: 1, lapStart: 0, passedHalf: false, prevIdx: 0, lapDirty: false,
+  quality: ls?.getItem('apex-quality') || 'high', // 'high' | 'low' graphics, see App.jsx
+  lap: 1, lapStart: 0, raceStart: 0, cp: 0, prevIdx: 0, lapDirty: false,
   lastLap: null, lapTimes: [], totalTime: 0,
   best: ls ? Number(ls.getItem('apex-best')) || null : null,
   toast: null, toastId: 0,
   spec: CARS[0],
+  car: newDrivetrain(CARS[0]), // gear, rpm, yaw rate, load transfer — see physics.js
   map: 'city', track: cityTrack, // active map/track, swapped by setActiveMap()
   /* realism-pass state */
   nitro: 1, nitroOn: false,
@@ -304,6 +301,7 @@ export const game = {
   bestSectors: lsJSON('apex-sectors'), // cumulative [t1, t2] ms of the best lap
   sectorFlash: null, // { delta, id }
   ai: [], // {x, z} written by traffic, read by minimap
+  rivals: [], rivalProfile: null, // race opponents, built by setupRace() in race.js
   night: 0, // 0 day … 1 night, from the 8-minute cycle
   bump: 0, // collision camera-shake impulse, decays in Car
   ghost: lsJSON('apex-ghost'), // best-lap [x, z, heading] @10 Hz
@@ -314,8 +312,8 @@ export function saveGhost(rec, sectors) {
   game.ghost = rec
   if (sectors) game.bestSectors = sectors
   try {
-    ls?.setItem('apex-ghost', JSON.stringify(rec))
-    if (sectors) ls?.setItem('apex-sectors', JSON.stringify(sectors))
+    ls?.setItem(mapKey('apex-ghost'), JSON.stringify(rec))
+    if (sectors) ls?.setItem(mapKey('apex-sectors'), JSON.stringify(sectors))
   } catch { /* quota — ghost just won't persist */ }
 }
 
@@ -329,13 +327,23 @@ export function resetRace() {
   g.navIdx = s0
   g.count = -1
   g.vf = 0; g.vr = 0; g.steer = 0; g.pitch = 0
-  g.route = 'main'; g.seg = 'ground'; g.prevIdx = s0; g.passedHalf = false; g.lapDirty = false
+  g.car = newDrivetrain(g.spec)
+  g.route = 'main'; g.seg = 'ground'; g.prevIdx = s0; g.cp = 0; g.lapDirty = false
   g.lap = 1; g.lapTimes = []; g.totalTime = 0; g.lastLap = null
   g.started = false; g.raceOn = false; g.raceOver = false
   g.nitro = 1; g.nitroOn = false
   g.drift.active = false; g.drift.score = 0; g.drift.combo = 1; g.drift.banked = 0
   g.sector = 0; g.sectorFlash = null; g.wrongTime = 0; g.wrongWay = false
   g.ghostRec = []
+}
+
+/* graphics quality — App.jsx listens for the event and re-renders the canvas */
+export function setQuality(q, persist = true) {
+  if (game.quality === q) return
+  game.quality = q
+  // the auto-drop is per session; only the player's own choice (V) is saved
+  if (persist) try { ls?.setItem('apex-quality', q) } catch { /* private mode */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('apex-quality'))
 }
 
 export function pushToast(text) {
@@ -349,7 +357,7 @@ export const keys = {}
 /* debug/autopilot hook — reads LIVE track data (post-swap) via getters */
 if (typeof window !== 'undefined' && import.meta.env.DEV) {
   window.__apex = {
-    game, keys, tangentAt, nearestIdx, nearestIdxNear, hwAt, bankAt,
+    game, keys, tangentAt, nearestIdx, nearestIdxNear, hwAt, bankAt, CARS, newDrivetrain,
     altTangentAt, altNearest,
     get pts() { return pts }, get N() { return N },
     get altPts() { return altPts }, get altN() { return altN }, get altSeg() { return altSeg },
