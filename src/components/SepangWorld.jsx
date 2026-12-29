@@ -117,7 +117,13 @@ export default function SepangWorld() {
   return (
     <group>
       <GroundPlane />
-      <SkyClouds />
+      {/* drei's Clouds pulls its sprite from a CDN at runtime — offline or
+          blocked, that throw used to take down the whole Canvas. Isolate it. */}
+      <MapBoundary fallback={null}>
+        <Suspense fallback={null}>
+          <SkyClouds />
+        </Suspense>
+      </MapBoundary>
       <SepangTrackKit />
       {hasGlb && (
         <MapBoundary fallback={null}>

@@ -2,11 +2,13 @@ import { useMemo, useRef, useEffect, useState } from 'react'
 import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import {
-  game, keys, pts, N, HW, WHEEL_R, ALT_HW, RACE_LAPS, SECTORS,
-  tangentAt, normalAt, nearestIdx, nearestIdxNear, hwAt, bankAt, pushToast, saveGhost,
+  game, keys, pts, N, HW, ALT_HW, RACE_LAPS, SECTORS,
+  tangentAt, normalAt, nearestIdx, nearestIdxNear, hwAt, edgeAt, bankAt, wallAt, mapKey, pushToast, saveGhost, setQuality,
   altPts, altN, altTangentAt, altNormalAt, altNearest, altSeg, JUNCTION,
 } from '../game/state'
 import { updateAudio, toggleMute } from '../game/audio'
+import { stepVehicle, newDrivetrain, prepare } from '../game/physics'
+import { updateCheckpoint, allCheckpoints } from '../game/race'
 import CarModel, { ProceduralCar } from './CarModel'
 
 const fmt = (ms) => {
@@ -251,8 +253,8 @@ export default function Car() {
     game.pos.z - Math.cos(game.heading) * 12,
   ))
   const headRef = useRef()
-  const prevKeys = useRef({ r: false, m: false, c: false })
-  const sim = useRef({ wt: 0, prevVf: 0, fov: 62, lastRec: 0, sectors: [0, 0], roll: 0 })
+  const prevKeys = useRef({ r: false, m: false, c: false, g: false, t: false, e: false, q: false })
+  const sim = useRef({ wt: 0, fov: 62, lastRec: 0, sectors: [0, 0], roll: 0 })
 
   useFrame(({ camera, clock }, delta) => {
     const dt = Math.min(delta, 0.05)
@@ -308,7 +310,6 @@ export default function Car() {
       g.y += (altPts[idx].y - g.y) * damp(9, dt)
     } else {
       g.seg = 'ground'
-      const hwHere = hwAt(idx)
       // CONTINUOUS road height: project the car onto the local spline segment
       // and lerp the two sample heights, then add the lateral bank. A stepped
       // per-sample target + soft damping is exactly what made the car float
@@ -330,67 +331,29 @@ export default function Car() {
       const yRoad = yLine + bankAt(idx) * sideNow
       // real tracks (per-point width) end at the painted edge; the city keeps
       // its wider shoulder feel
-      g.onTrack = main.dist <= hwHere + (game.track.hw ? 0.6 : 1.4)
+      g.onTrack = Math.abs(sideNow) <= edgeAt(idx, sideNow) + (game.track.hw ? 0.6 : 1.4)
       // tight follow — the target is continuous so it can be stiff without pops
       g.y += (yRoad - g.y) * damp(16, dt)
     }
     const underground = g.seg === 'tunnel' || g.seg === 'glass'
 
-    /* ---------- longitudinal: engine curve, aero drag, rolling resistance ---------- */
+    /* ---------- vehicle dynamics: tires, weight transfer, engine, gearbox ---------- */
     const topSpeed = g.spec.topKmh / 3.6
-    // the F1's torque curve targets slightly past the display top so it truly
-    // PINS 600 on the straight instead of asymptoting at ~580
-    const vtPhys = topSpeed * (g.spec.f1 ? 1.04 : 1)
     const speedFrac = THREE.MathUtils.clamp(Math.abs(g.vf) / topSpeed, 0, 1)
-    const surface = g.onTrack ? 1 : 0.45 // grass = 45% grip
-    let accel = 0
-    if (throttle) {
-      // torque falls off near top speed; nitro +35%
-      accel += g.spec.engine * (1 - Math.pow(Math.max(0, g.vf / vtPhys), 3)) * (g.nitroOn ? 1.35 : 1) * surface
-    }
-    // aero drag F = -c·v·|v| — the F1 is a slippery low-drag setup so lifting
-    // off bleeds speed SLOWLY (real coast-down feel), not like hitting a wall
-    accel -= (g.spec.f1 ? 0.055 : 0.10) * g.spec.engine / (vtPhys * vtPhys) * g.vf * Math.abs(g.vf)
-    accel -= Math.sign(g.vf) * (g.onTrack ? 0.9 : 5.5) * Math.min(1, Math.abs(g.vf)) // rolling + grass drag
-    // engine braking — a gentle drag off-throttle; coasting sheds speed gradually
-    if (!throttle && !brake && g.vf > 0.5) accel -= (g.spec.f1 ? 1.5 : 2.2)
-    if (brake) {
-      if (g.vf > 0.5) accel -= g.spec.engine * (g.spec.f1 ? 1.5 : 1.9) // F1 carbon brakes are savage
-      else accel -= 10 // reverse
-    }
-    g.vf += accel * dt
-    g.vf = Math.max(-12, g.vf)
-    const vCap = topSpeed * (g.nitroOn ? 1.06 : 1.005)
-    if (g.vf > vCap) g.vf = Math.max(vCap, g.vf - 9 * dt) // bleed nitro overspeed, don't snap
-    const aLong = (g.vf - sim.current.prevVf) / dt
-    sim.current.prevVf = g.vf
+    const c = g.car
+    if (keys.KeyG && !prevKeys.current.g) { c.auto = !c.auto; pushToast(c.auto ? 'GEARBOX — AUTO' : 'GEARBOX — MANUAL (E up · Q down)') }
+    if (keys.KeyT && !prevKeys.current.t) { c.tc = !c.tc; pushToast(c.tc ? 'TRACTION CONTROL ON' : 'TRACTION CONTROL OFF') }
+    const up = !!keys.KeyE && !prevKeys.current.e
+    const down = !!keys.KeyQ && !prevKeys.current.q
+    if ((up || down) && c.auto) { c.auto = false; pushToast('GEARBOX — MANUAL') }
+    prevKeys.current.g = !!keys.KeyG; prevKeys.current.t = !!keys.KeyT
+    prevKeys.current.e = !!keys.KeyE; prevKeys.current.q = !!keys.KeyQ
 
-    /* steering — authority falls off as speed rises (F1 keeps more at speed via aero) */
     g.steer += (steerIn - g.steer) * damp(8, dt)
-    const eff = THREE.MathUtils.clamp(g.vf / 10, -1, 1)
-    const steerFade = g.spec.f1 ? 0.014 : 0.03 // F1 wings keep the front planted at speed
-    const steerStrength = (2.4 + hand * 0.9) / (1 + Math.abs(g.vf) * steerFade)
-    g.heading += g.steer * steerStrength * eff * dt * 2.2
-
-    /* ---------- lateral: slip-angle grip, downforce, handbrake ---------- */
-    const slip = Math.atan2(g.vr, Math.abs(g.vf) + 2)
-    // F1 downforce ramps from low speed and dominates — huge cornering grip up high
-    const downforce = g.spec.f1
-      ? 1 + g.spec.df * THREE.MathUtils.clamp((g.kmh - 60) / 180, 0, 1.6)
-      : 1 + g.spec.df * THREE.MathUtils.clamp((g.kmh - 150) / 150, 0, 1)
-    let cs = g.spec.cs
-    let maxG = (g.spec.f1 ? 52 : 36) * surface * downforce / (1 + Math.abs(g.vf) * 0.006) // F1 slicks pull more g
-    if (hand) { cs *= 0.10; maxG *= 0.4 } // handbrake guts rear grip → the tail steps out
-    // yaw outruns the velocity vector → the tail steps toward the OUTSIDE of the
-    // turn, so slip velocity carries the opposite sign of the steering input
-    g.vr -= g.steer * g.vf * (0.5 + hand * 0.4) * dt
-    if (throttle && !hand) {
-      // power-on oversteer at corner-exit speeds
-      const band = THREE.MathUtils.clamp(g.vf / 18, 0, 1) * THREE.MathUtils.clamp(1 - (g.vf - 40) / 45, 0, 1)
-      g.vr -= g.steer * band * (g.spec.engine / 34) * 4.2 * dt
-    }
-    const latA = THREE.MathUtils.clamp(slip * cs, -maxG, maxG)
-    g.vr -= Math.sign(g.vr || 1) * Math.min(Math.abs(latA) * dt, Math.abs(g.vr))
+    g.heading += stepVehicle(g, {
+      throttle, brake, steer: g.steer, hand, nitro: g.nitroOn, up, down,
+    }, g.spec, { surface: g.onTrack ? 1 : 0.5, offroad: !g.onTrack, pitch: g.pitch }, dt)
+    const slip = Math.atan2(g.vr, Math.abs(g.vf) + 2) // body slip, for drift scoring
 
     const sinH = Math.sin(g.heading)
     const cosH = Math.cos(g.heading)
@@ -435,11 +398,15 @@ export default function Car() {
       const c = g.route === 'alt' ? altPts[idx] : pts[idx]
       const side = (g.pos.x - c.x) * n.x + (g.pos.z - c.z) * n.z
       const realTrack = !!game.track.hw
-      const hwHere = realTrack ? hwAt(idx) : HW
-      const LIM = g.route === 'alt' ? ALT_HW - 0.35 : hwHere + (realTrack ? 0.9 : 1.9)
+      const hwHere = realTrack ? edgeAt(idx, side) : HW // widened edge on this side
+      // where the map model has its own wall close to the edge (Sepang pit wall,
+      // pit-exit nose) stop the car body (~1.1 m half width) at THAT wall
+      const wOff = realTrack ? wallAt(idx, side) : 0
+      const LIM = g.route === 'alt' ? ALT_HW - 0.35
+        : hwHere + (realTrack ? (wOff ? Math.min(0.9, hwAt(idx) + wOff - 1.1 - hwHere) : 0.9) : 1.9)
       if (g.route === 'main') {
         g.onCurb = realTrack
-          ? Math.abs(side) > hwHere - 0.9 && Math.abs(side) < LIM // painted kerb band
+          ? Math.abs(side) > hwHere - 0.9 && Math.abs(side) < LIM // kerb band at the (widened) edge
           : Math.abs(side) > HW - 0.3 && Math.abs(side) < HW + 1.5
       }
       let open = false
@@ -455,6 +422,7 @@ export default function Car() {
         g.pos.z -= n.z * excess * Math.sign(side)
         g.vr *= 0.35
         g.vf *= 0.965
+        g.car.r *= 0.5 // the wall kills most of the spin
         if (excess > 0.3) g.bump = Math.min(1, g.bump + excess * 0.2) // wall thump → camera kick
       }
     }
@@ -481,22 +449,34 @@ export default function Car() {
     g.pitch += (targetPitch - g.pitch) * damp(6, dt)
     sim.current.roll += (targetRoll - sim.current.roll) * damp(6, dt)
 
-    /* weight transfer — braking dives the nose (+x), acceleration lifts it (-x) */
-    const wtTarget = THREE.MathUtils.clamp(-aLong * 0.003, -0.04, 0.05)
-    sim.current.wt += (wtTarget - sim.current.wt) * damp(5, dt)
+    /* body pitch/roll from the model's own load transfer — braking dives the
+       nose (+x), acceleration squats it (-x), cornering rolls it outward */
+    const wtTarget = THREE.MathUtils.clamp(-c.ax * 0.0028, -0.04, 0.05)
+    sim.current.wt += (wtTarget - sim.current.wt) * damp(10, dt)
 
     const grp = group.current
     grp.position.set(g.pos.x, g.y, g.pos.z)
     grp.rotation.y = g.heading
     grp.rotation.x = g.pitch + sim.current.wt
-    grp.rotation.z = THREE.MathUtils.clamp(-g.vr * 0.03, -0.09, 0.09) + sim.current.roll
+    grp.rotation.z = THREE.MathUtils.clamp(c.ay * (g.spec.roll ?? 0.004), -0.07, 0.07) + sim.current.roll
 
     /* wheels + suspension bob (guarded — GLB may still be resolving) */
     const car = carRefs.current
-    g.wheelSpin = (g.wheelSpin + (g.vf / WHEEL_R) * dt) % (Math.PI * 2)
+    const P = prepare(g.spec)
+    // locked wheels (handbrake) stop turning; spinning drive wheels over-rotate
+    const wheelW = g.vf / P.wheelR * (hand && Math.abs(g.vf) > 1 ? 0 : 1 + 0.25 * c.spin)
+    g.wheelSpin = (g.wheelSpin + wheelW * dt) % (Math.PI * 2)
     if (car) {
       for (const w of car.wheels) w.rotation.x = g.wheelSpin
-      for (const w of car.frontWheels) w.rotation.y = g.steer * 0.42
+      // road wheel angle from the physics (speed-limited lock), nudged toward the
+      // driver's input so steering reads at speed too; Ackermann: inside wheel
+      // turns tighter than the outside one, like real steering geometry
+      const ang = c.delta + (g.steer * P.lock - c.delta) * 0.35
+      const tn = Math.tan(ang)
+      for (const w of car.frontWheels) {
+        const inner = Math.sign(w.position.x) === Math.sign(ang) ? -1 : 1
+        w.rotation.y = Math.atan(P.L * tn / (P.L + inner * 0.5 * P.track * Math.abs(tn)))
+      }
     }
     if (bob.current) {
       const bobAmp = (g.onTrack ? 0.018 : 0.045) * THREE.MathUtils.clamp(Math.abs(g.vf) / 18, 0, 1)
@@ -538,7 +518,8 @@ export default function Car() {
         g.navIdx = idx
       }
       g.vf = 0; g.vr = 0; g.pitch = 0
-      sim.current.wt = 0; sim.current.prevVf = 0
+      g.car = newDrivetrain(g.spec)
+      sim.current.wt = 0
       camPos.current.set(
         g.pos.x - Math.sin(g.heading) * 6.2,
         g.y + 2.35,
@@ -567,18 +548,23 @@ export default function Car() {
           }
         }
       }
-      if (idx > N * 0.45 && idx < N * 0.55) g.passedHalf = true
-      if (g.passedHalf && g.prevIdx > N * 0.9 && idx < N * 0.1) {
+      updateCheckpoint(g, idx)
+      const crossedLine = g.prevIdx > N * 0.9 && idx < N * 0.1
+      // crossing with gates missing (cut, or leaving the grid) doesn't count
+      if (crossedLine && !allCheckpoints(g) && g.cp > 0) {
+        pushToast(`⚠ MISSED CHECKPOINT ${g.cp + 1}`)
+      }
+      if (crossedLine && allCheckpoints(g)) {
         const t = performance.now() - g.lapStart
         g.lapStart = performance.now()
         g.lap += 1
-        g.passedHalf = false
+        g.cp = 0
         g.sector = 0
         g.lastLap = t
         g.lapTimes.push(t)
         if (!g.best || t < g.best) {
           g.best = t
-          try { localStorage.setItem('apex-best', String(Math.round(t))) } catch { /* private mode */ }
+          try { localStorage.setItem(mapKey('apex-best'), String(Math.round(t))) } catch { /* private mode */ }
           // a lap that detoured through the alt route has a hole in its recording —
           // keep the previous coherent ghost rather than saving a teleporting one
           if (!g.lapDirty) saveGhost(g.ghostRec.slice(), sim.current.sectors.slice())
@@ -600,6 +586,11 @@ export default function Car() {
     }
 
     /* ---------- cameras: C cycles BACK · CLOSE BACK · FRONT ---------- */
+    if (keys.KeyV && !prevKeys.current.v) {
+      setQuality(g.quality === 'low' ? 'high' : 'low')
+      pushToast(g.quality === 'low' ? 'GRAPHICS — LOW (faster)' : 'GRAPHICS — HIGH')
+    }
+    prevKeys.current.v = !!keys.KeyV
     if (keys.KeyC && !prevKeys.current.c) {
       g.cam = (g.cam + 1) % 3
       pushToast(['◉ CAMERA — BACK', '◉ CAMERA — CLOSE BACK', '◉ CAMERA — FRONT'][g.cam])
@@ -671,10 +662,13 @@ export default function Car() {
 
     /* engine / wind / screech / tunnel audio */
     updateAudio({
+      spec: g.spec,
+      rpmAbs: c.rpm,
+      dt,
+      rpm: c.rpm / P.redline,
       kmh: g.kmh,
-      topKmh: g.spec.topKmh,
-      throttle,
-      screech: g.drift.active || (!!hand && Math.abs(g.vr) > 2.5 && g.kmh > 30),
+      throttle: c.shift > 0 ? 0 : throttle,
+      screech: g.drift.active || (c.spin > 0 && g.kmh > 15) || (!!hand && Math.abs(g.vr) > 2.5 && g.kmh > 30),
       tunnel: underground,
     })
   })

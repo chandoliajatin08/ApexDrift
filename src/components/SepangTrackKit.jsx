@@ -8,6 +8,7 @@ import { useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { useFrame } from '@react-three/fiber'
 import { SEPANG_TRACK } from '../game/maps/sepangTrack.data'
+import { SEPANG_WALLS, SEPANG_EXT } from '../game/maps/sepangWalls.data'
 import { game } from '../game/state'
 
 const T = SEPANG_TRACK
@@ -15,6 +16,9 @@ const N = T.n
 const P = T.pts   // [x, y, z] per sample (~5 m apart)
 const HWs = T.hw  // half width to the painted edge
 const BK = T.bank // lateral slope
+/* widened edge on one side (side = sign along the normal) — same as state.edgeAt */
+const edge = (i, side) => HWs[i] + (side > 0 ? SEPANG_EXT.pos : SEPANG_EXT.neg)[i]
+const wallOf = (i, side) => (side > 0 ? SEPANG_WALLS.pos : SEPANG_WALLS.neg)[i]
 
 const tangentOf = (i) => {
   const a = P[(i - 1 + N) % N], b = P[(i + 1) % N]
@@ -57,7 +61,11 @@ function Barriers() {
       const nx = -tz, nz = tx
       const segLen = 5.5 // ~sample spacing with a little overlap
       for (const side of [1, -1]) {
-        const off = HWs[i] + BARRIER_OFF
+        // the GLB already has a wall right here (pit wall etc.) — a kit barrier
+        // would stack inside/in front of it, so let the model's wall stand alone
+        const off = edge(i, side) + BARRIER_OFF
+        const w = wallOf(i, side)
+        if (w && HWs[i] + w < off + 0.6) continue
         const x = P[i][0] + nx * off * side
         const z = P[i][2] + nz * off * side
         const y = P[i][1] + BK[i] * off * side
@@ -70,6 +78,7 @@ function Barriers() {
         k++
       }
     }
+    m.count = k
     m.instanceMatrix.needsUpdate = true
     if (m.instanceColor) m.instanceColor.needsUpdate = true
   })
@@ -112,7 +121,7 @@ function Kerbs() {
       const nx = -tz, nz = tx
       // two half-length stripes per sample → 2.7 m red/white rhythm
       for (let h = 0; h < 2; h++) {
-        const off = HWs[i] - 0.62
+        const off = edge(i, side) - 0.62
         const cx = P[i][0] + nx * off * side + tx * (h - 0.5) * 2.7
         const cz = P[i][2] + nz * off * side + tz * (h - 0.5) * 2.7
         const cy = P[i][1] + BK[i] * off * side
@@ -130,6 +139,43 @@ function Kerbs() {
     if (m.instanceColor) m.instanceColor.needsUpdate = true
   })
   return <instancedMesh ref={ref} args={[geo, mat, spots.length * 2]} frustumCulled={false} receiveShadow />
+}
+
+/* the widened road: an asphalt ribbon on each side from just inside the
+   painted edge out to the baked widening. Heights follow the same spline
+   height + lateral bank as the physics, so the car drives exactly on it; the
+   GLB terrain there sits within a few cm of that plane (measured), and the
+   polygon offset keeps the ribbon on top without z-fighting. */
+function Widening() {
+  const geo = useMemo(() => {
+    const pos = [], idx = []
+    for (const side of [1, -1]) {
+      const base = pos.length / 3
+      for (let i = 0; i <= N; i++) {
+        const k = i % N
+        const [tx, tz] = tangentOf(k)
+        const nx = -tz, nz = tx
+        for (const off of [HWs[k] - 0.25, edge(k, side)]) {
+          pos.push(P[k][0] + nx * off * side, P[k][1] + BK[k] * off * side + 0.03, P[k][2] + nz * off * side)
+        }
+        if (i === N) continue
+        const a = base + i * 2
+        if (side > 0) idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3)
+        else idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2)
+      }
+    }
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+    g.setIndex(idx)
+    g.computeVertexNormals()
+    return g
+  }, [])
+  return (
+    <mesh geometry={geo} receiveShadow frustumCulled={false}>
+      <meshStandardMaterial color={0x56585c} roughness={0.92} metalness={0} side={THREE.DoubleSide}
+        polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-2} />
+    </mesh>
+  )
 }
 
 /* checkered canvas texture (shared by the start line + gantry banner) */
@@ -153,7 +199,8 @@ function StartGantry() {
     const [tx, tz] = tangentOf(0)
     const yaw = Math.atan2(tx, tz)
     const hw0 = HWs[0]
-    return { x: P[0][0], y: P[0][1], z: P[0][2], tx, tz, yaw, hw0 }
+    const ep = edge(0, 1), en = edge(0, -1)
+    return { x: P[0][0], y: P[0][1], z: P[0][2], tx, tz, yaw, hw0, ep, en }
   }, [])
   const lineTex = useMemo(() => { const t = makeChecker(14, 3); return t }, [])
   const bannerTex = useMemo(() => makeChecker(26, 3), [])
@@ -168,12 +215,13 @@ function StartGantry() {
       else { m.color.setHex(0x1a1a1a); m.emissive.setHex(0x000000); m.emissiveIntensity = 0 }
     }
   })
-  const W = data.hw0 + 3.0
+  const W = Math.max(data.ep, data.en) + 3.0
   return (
     <group position={[data.x, data.y, data.z]} rotation-y={data.yaw}>
       {/* checkered start line painted across the road */}
-      <mesh rotation-x={-Math.PI / 2} position={[0, 0.045, 0]}>
-        <planeGeometry args={[data.hw0 * 2, 1.7]} />
+      {/* local +x is the -normal side (yaw maps +z to the tangent) */}
+      <mesh rotation-x={-Math.PI / 2} position={[(data.en - data.ep) / 2, 0.045, 0]}>
+        <planeGeometry args={[data.ep + data.en, 1.7]} />
         <meshBasicMaterial map={lineTex} polygonOffset polygonOffsetFactor={-4} polygonOffsetUnits={-4} />
       </mesh>
       {/* columns */}
@@ -216,6 +264,7 @@ function StartGantry() {
 export default function SepangTrackKit() {
   return (
     <group>
+      <Widening />
       <Barriers />
       <Kerbs />
       <StartGantry />
